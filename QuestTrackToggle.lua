@@ -128,7 +128,7 @@ local function CreateButton()
         end
     end)
 
-    button:SetPoint("TOPRIGHT", QuestMapFrame.QuestsFrame, "TOPRIGHT", 0, -5)
+    button:SetPoint("TOPRIGHT", QuestMapFrame.QuestsFrame, "TOPRIGHT", 0, -(STRIP_HEIGHT - BUTTON_HEIGHT) / 2)
     button:SetFrameLevel(QuestScrollFrame:GetFrameLevel() + 10)
 
     button:SetScript("OnClick", Toggle)
