@@ -2,11 +2,12 @@ local ADDON_NAME = ...
 
 local MAX_WATCHES = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
 local MANUAL_WATCH = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
-local BUTTON_WIDTH, BUTTON_HEIGHT, STRIP_HEIGHT = 90, 22, 37
 local ALL_ROW_WIDTH, ALL_ROW_HEIGHT = 289, 22
 local MINUS_ATLAS, PLUS_ATLAS = "common-button-list-minus", "common-button-list-plus"
+local BOX_ATLAS, CHECK_ATLAS = "QuestLog-icon-ticksquare", "QuestLog-icon-checkmark-yellow"
+local ICON_RIGHT_OFFSET, BOX_GAP = 8, 6
 
-local button, allRow
+local allRow
 
 local function Print(msg)
     print("|cff33ff99QuestTrackToggle|r: " .. msg)
@@ -17,6 +18,10 @@ local function NumLogEntries()
         return (C_QuestLog.GetNumQuestLogEntries())
     end
     return (GetNumQuestLogEntries())
+end
+
+local function IsQuestEntry(info)
+    return info and not info.isHeader and not info.isHidden and info.questID and info.questID ~= 0
 end
 
 local function TrackedQuestIDs()
@@ -34,7 +39,7 @@ local function LogQuestIDs()
     local ids, inLog = {}, {}
     for i = 1, NumLogEntries() do
         local info = C_QuestLog.GetInfo(i)
-        if info and not info.isHeader and not info.isHidden and info.questID and info.questID ~= 0 then
+        if IsQuestEntry(info) then
             ids[#ids + 1] = info.questID
             inLog[info.questID] = true
         end
@@ -42,8 +47,48 @@ local function LogQuestIDs()
     return ids, inLog
 end
 
+local function ZoneQuestIDs(headerIndex)
+    local ids = {}
+    for i = headerIndex + 1, NumLogEntries() do
+        local info = C_QuestLog.GetInfo(i)
+        if not info or info.isHeader then
+            break
+        end
+        if IsQuestEntry(info) then
+            ids[#ids + 1] = info.questID
+        end
+    end
+    return ids
+end
+
 local function IsTracked(id)
     return C_QuestLog.GetQuestWatchType(id) ~= nil
+end
+
+local function CountTracked(ids)
+    local n = 0
+    for _, id in ipairs(ids) do
+        if IsTracked(id) then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function AddWatches(ids)
+    local count = C_QuestLog.GetNumQuestWatches()
+    for _, id in ipairs(ids) do
+        if count >= MAX_WATCHES then
+            break
+        end
+        if not IsTracked(id) then
+            C_QuestLog.AddQuestWatch(id, MANUAL_WATCH)
+            if IsTracked(id) then
+                count = count + 1
+            end
+        end
+    end
+    return count
 end
 
 local function UntrackAll()
@@ -57,27 +102,17 @@ end
 
 local function TrackAll()
     local logIDs, inLog = LogQuestIDs()
-    local count = C_QuestLog.GetNumQuestWatches()
-
-    local function Track(id)
-        if count >= MAX_WATCHES or IsTracked(id) then
-            return
-        end
-        C_QuestLog.AddQuestWatch(id, MANUAL_WATCH)
-        if IsTracked(id) then
-            count = count + 1
-        end
-    end
-
+    local ordered = {}
     for _, id in ipairs(QuestTrackToggleDB.saved or {}) do
         if inLog[id] then
-            Track(id)
+            ordered[#ordered + 1] = id
         end
     end
     for _, id in ipairs(logIDs) do
-        Track(id)
+        ordered[#ordered + 1] = id
     end
 
+    local count = AddWatches(ordered)
     if count < #logIDs then
         Print(("Tracked %d of %d (the tracker holds at most %d)."):format(count, #logIDs, MAX_WATCHES))
     end
@@ -91,9 +126,74 @@ local function Toggle()
     end
 end
 
-local function UpdateButton()
-    if button then
-        button:SetText(C_QuestLog.GetNumQuestWatches() > 0 and "Untrack All" or "Track All")
+local function ToggleZone(headerIndex, zoneName)
+    local ids = ZoneQuestIDs(headerIndex)
+    if #ids > 0 and CountTracked(ids) == #ids then
+        for _, id in ipairs(ids) do
+            C_QuestLog.RemoveQuestWatch(id)
+        end
+        return
+    end
+
+    AddWatches(ids)
+    local tracked = CountTracked(ids)
+    if tracked < #ids then
+        Print(("Tracked %d of %d in %s (the tracker holds at most %d)."):format(tracked, #ids, zoneName or "this zone", MAX_WATCHES))
+    end
+end
+
+local function CreateCheckbox(parent)
+    local box = CreateFrame("Button", nil, parent)
+    box:SetSize(14, 14)
+
+    local bg = box:CreateTexture(nil, "BACKGROUND")
+    bg:SetAtlas(BOX_ATLAS)
+    bg:SetAllPoints()
+    box:SetHighlightAtlas(BOX_ATLAS)
+
+    box.Check = box:CreateTexture(nil, "ARTWORK")
+    box.Check:SetAtlas(CHECK_ATLAS, true)
+    box.Check:SetPoint("CENTER")
+
+    box:SetScript("OnLeave", GameTooltip_Hide)
+    return box
+end
+
+local function IsZoneHeader(frame)
+    return frame.ButtonText and frame.CollapseButton and frame.questLogIndex and frame:IsShown()
+end
+
+local function ZoneBoxOnClick(self)
+    local header = self:GetParent()
+    ToggleZone(header.questLogIndex, header.ButtonText:GetText())
+end
+
+local function ZoneBoxOnEnter(self)
+    local header = self:GetParent()
+    local zone = header.ButtonText:GetText() or "this zone"
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText((self.Check:IsShown() and "Untrack all quests in %s" or "Track all quests in %s"):format(zone))
+    GameTooltip:Show()
+end
+
+local function RefreshZoneBoxes()
+    if not QuestScrollFrame then
+        return
+    end
+    for _, header in ipairs({ QuestScrollFrame.Contents:GetChildren() }) do
+        if IsZoneHeader(header) then
+            local box = header.QuestTrackToggleBox
+            if not box then
+                box = CreateCheckbox(header)
+                box:SetPoint("RIGHT", header.CollapseButton, "LEFT", -BOX_GAP, 0)
+                box:SetScript("OnClick", ZoneBoxOnClick)
+                box:SetScript("OnEnter", ZoneBoxOnEnter)
+                header.QuestTrackToggleBox = box
+            end
+            local ids = ZoneQuestIDs(header.questLogIndex)
+            box:SetShown(#ids > 0)
+            box.Check:SetShown(#ids > 0 and CountTracked(ids) == #ids)
+        end
     end
 end
 
@@ -113,7 +213,7 @@ end
 
 local function FindZoneHeader()
     for _, child in ipairs({ QuestScrollFrame.Contents:GetChildren() }) do
-        if child.ButtonText and child.layoutIndex and child:IsShown() then
+        if IsZoneHeader(child) then
             return child
         end
     end
@@ -156,9 +256,16 @@ local function UpdateAllRow()
         icon:SetSize(16, 16)
     end
 
+    allRow.Box.Check:SetShown(C_QuestLog.GetNumQuestWatches() > 0)
+
     if relayout then
         QuestScrollFrame.Contents:Layout()
     end
+end
+
+local function Refresh()
+    UpdateAllRow()
+    RefreshZoneBoxes()
 end
 
 local function CollapseAll()
@@ -179,7 +286,23 @@ local function ToggleCollapse()
     end
 end
 
-local function CreateAllRow()
+local function AllBoxOnEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if C_QuestLog.GetNumQuestWatches() > 0 then
+        GameTooltip:SetText("Untrack all quests")
+        GameTooltip:AddLine("Remembers what you had tracked.", 1, 1, 1)
+    else
+        GameTooltip:SetText("Track all quests")
+        GameTooltip:AddLine("Restores your saved picks first, then fills in the rest.", 1, 1, 1)
+    end
+    GameTooltip:Show()
+end
+
+local function Setup()
+    if allRow or not (QuestScrollFrame and QuestScrollFrame.Contents and QuestScrollFrame.SearchBox) then
+        return
+    end
+
     allRow = CreateFrame("Button", "QuestTrackToggleAllRow", QuestScrollFrame.Contents)
     allRow:SetSize(ALL_ROW_WIDTH, ALL_ROW_HEIGHT)
     -- Blizzard numbers its list rows from 1 on every refresh, so 0 always sorts first.
@@ -191,72 +314,23 @@ local function CreateAllRow()
     allRow:SetHighlightAtlas("common-button-list-collapseExpand", "ADD")
 
     allRow.Icon = allRow:CreateTexture(nil, "ARTWORK")
-    allRow.Icon:SetPoint("RIGHT", -8, 0)
+    allRow.Icon:SetPoint("RIGHT", -ICON_RIGHT_OFFSET, 0)
 
     local text = allRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     text:SetPoint("LEFT", 8, 0)
     text:SetText("All")
 
+    allRow.Box = CreateCheckbox(allRow)
+    allRow.Box:SetPoint("RIGHT", -(ICON_RIGHT_OFFSET + 13 + BOX_GAP), 0)
+    allRow.Box:SetScript("OnClick", Toggle)
+    allRow.Box:SetScript("OnEnter", AllBoxOnEnter)
+
     allRow:SetScript("OnClick", ToggleCollapse)
     QuestScrollFrame.SearchBox:HookScript("OnTextChanged", UpdateAllRow)
+    hooksecurefunc(QuestScrollFrame.Contents, "Layout", RefreshZoneBoxes)
 
     UpdateAllRow()
     QuestScrollFrame.Contents:Layout()
-end
-
-local shifting = false
-
-local function ShiftList()
-    if shifting then
-        return
-    end
-    for i = 1, QuestScrollFrame:GetNumPoints() do
-        local point, relativeTo, relativePoint, x, y = QuestScrollFrame:GetPoint(i)
-        if point == "TOPLEFT" then
-            shifting = true
-            QuestScrollFrame:SetPoint(point, relativeTo, relativePoint, x, y - STRIP_HEIGHT)
-            shifting = false
-            return
-        end
-    end
-end
-
-local function CreateButton()
-    if button or not (QuestMapFrame and QuestMapFrame.QuestsFrame and QuestScrollFrame) then
-        return
-    end
-
-    button = CreateFrame("Button", "QuestTrackToggleButton", QuestMapFrame.QuestsFrame, "UIPanelButtonTemplate")
-    button:SetSize(BUTTON_WIDTH, BUTTON_HEIGHT)
-
-    ShiftList()
-    -- Blizzard re-anchors the list on layout changes; only a fresh TOPLEFT needs shifting again.
-    hooksecurefunc(QuestScrollFrame, "SetPoint", function(_, point)
-        if point == "TOPLEFT" then
-            ShiftList()
-        end
-    end)
-
-    button:SetPoint("TOPRIGHT", QuestMapFrame.QuestsFrame, "TOPRIGHT", 0, -(STRIP_HEIGHT - BUTTON_HEIGHT) / 2)
-    button:SetFrameLevel(QuestScrollFrame:GetFrameLevel() + 10)
-
-    button:SetScript("OnClick", Toggle)
-    button:SetScript("OnShow", UpdateButton)
-    button:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        if C_QuestLog.GetNumQuestWatches() > 0 then
-            GameTooltip:SetText("Untrack all quests")
-            GameTooltip:AddLine("Remembers what you had tracked.", 1, 1, 1)
-        else
-            GameTooltip:SetText("Track all quests")
-            GameTooltip:AddLine("Restores your saved picks first, then fills in the rest.", 1, 1, 1)
-        end
-        GameTooltip:Show()
-    end)
-    button:SetScript("OnLeave", GameTooltip_Hide)
-
-    UpdateButton()
-    CreateAllRow()
 end
 
 local events = CreateFrame("Frame")
@@ -269,12 +343,11 @@ events:SetScript("OnEvent", function(_, event, arg1)
         if arg1 == ADDON_NAME then
             QuestTrackToggleDB = QuestTrackToggleDB or {}
         end
-        CreateButton()
+        Setup()
     elseif event == "PLAYER_LOGIN" then
-        CreateButton()
+        Setup()
     else
-        UpdateButton()
-        UpdateAllRow()
+        Refresh()
     end
 end)
 
