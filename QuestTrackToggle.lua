@@ -6,6 +6,8 @@ local ALL_ROW_WIDTH, ALL_ROW_HEIGHT = 289, 22
 local MINUS_ATLAS, PLUS_ATLAS = "common-button-list-minus", "common-button-list-plus"
 local BOX_ATLAS, CHECK_ATLAS = "QuestLog-icon-ticksquare", "QuestLog-icon-checkmark-yellow"
 local ICON_RIGHT_OFFSET, BOX_GAP = 8, 6
+local ABANDON_ATLAS, ABANDON_TEXTURE = "common-icon-redx", "Interface\\RaidFrame\\ReadyCheck-NotReady"
+local ABANDON_POPUP, POPUP_LIST_MAX = "QUESTTRACKTOGGLE_ABANDON_ZONE", 10
 
 local allRow
 
@@ -18,6 +20,10 @@ local function NumLogEntries()
         return (C_QuestLog.GetNumQuestLogEntries())
     end
     return (GetNumQuestLogEntries())
+end
+
+local function HasAtlas(atlas)
+    return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) ~= nil
 end
 
 local function IsQuestEntry(info)
@@ -47,16 +53,24 @@ local function LogQuestIDs()
     return ids, inLog
 end
 
-local function ZoneQuestIDs(headerIndex)
-    local ids = {}
+local function ZoneQuests(headerIndex)
+    local quests = {}
     for i = headerIndex + 1, NumLogEntries() do
         local info = C_QuestLog.GetInfo(i)
         if not info or info.isHeader then
             break
         end
         if IsQuestEntry(info) then
-            ids[#ids + 1] = info.questID
+            quests[#quests + 1] = info
         end
+    end
+    return quests
+end
+
+local function ZoneQuestIDs(headerIndex)
+    local ids = {}
+    for _, info in ipairs(ZoneQuests(headerIndex)) do
+        ids[#ids + 1] = info.questID
     end
     return ids
 end
@@ -159,6 +173,132 @@ local function CreateCheckbox(parent)
     return box
 end
 
+local function CanAbandon(id)
+    if C_QuestLog.CanAbandonQuest then
+        return C_QuestLog.CanAbandonQuest(id)
+    end
+    return true
+end
+
+local function AbandonableZoneQuests(headerIndex)
+    local quests = {}
+    for _, info in ipairs(ZoneQuests(headerIndex)) do
+        if CanAbandon(info.questID) then
+            quests[#quests + 1] = info
+        end
+    end
+    return quests
+end
+
+local function IsInLog(id)
+    if C_QuestLog.GetLogIndexForQuestID then
+        return C_QuestLog.GetLogIndexForQuestID(id) ~= nil
+    end
+    local _, inLog = LogQuestIDs()
+    return inLog[id] == true
+end
+
+local function AbandonQuests(data)
+    local selected = C_QuestLog.GetSelectedQuest and C_QuestLog.GetSelectedQuest()
+    local attempted = {}
+    for _, id in ipairs(data.ids) do
+        if IsInLog(id) and CanAbandon(id) then
+            C_QuestLog.SetSelectedQuest(id)
+            C_QuestLog.SetAbandonQuest()
+            C_QuestLog.AbandonQuest()
+            attempted[#attempted + 1] = id
+        end
+    end
+    if selected and selected ~= 0 and IsInLog(selected) then
+        C_QuestLog.SetSelectedQuest(selected)
+    end
+
+    -- Abandons are confirmed by the server, so count what's left once it has answered.
+    C_Timer.After(1, function()
+        local left = 0
+        for _, id in ipairs(attempted) do
+            if IsInLog(id) then
+                left = left + 1
+            end
+        end
+        local done = #attempted - left
+        if left > 0 then
+            Print(("Abandoned %d of %d quests in %s."):format(done, #attempted, data.zone))
+        else
+            Print(("Abandoned %d quest%s in %s."):format(done, done == 1 and "" or "s", data.zone))
+        end
+    end)
+end
+
+StaticPopupDialogs[ABANDON_POPUP] = {
+    text = "%s",
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function(_, data)
+        AbandonQuests(data)
+    end,
+    showAlert = true,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+local function ConfirmAbandonZone(headerIndex, zone)
+    local quests = AbandonableZoneQuests(headerIndex)
+    if #quests == 0 then
+        return
+    end
+
+    local lines, ids = {}, {}
+    for i, info in ipairs(quests) do
+        ids[i] = info.questID
+        if i <= POPUP_LIST_MAX then
+            lines[#lines + 1] = info.title or ("Quest " .. info.questID)
+        end
+    end
+    if #quests > POPUP_LIST_MAX then
+        lines[#lines + 1] = ("...and %d more"):format(#quests - POPUP_LIST_MAX)
+    end
+
+    local text = ("Abandon %d quest%s in %s?\n\n%s"):format(#quests, #quests == 1 and "" or "s", zone, table.concat(lines, "\n"))
+    StaticPopup_Show(ABANDON_POPUP, text, nil, { ids = ids, zone = zone })
+end
+
+local function SetAbandonArt(texture)
+    if HasAtlas(ABANDON_ATLAS) then
+        texture:SetAtlas(ABANDON_ATLAS)
+    else
+        texture:SetTexture(ABANDON_TEXTURE)
+    end
+    texture:SetAllPoints()
+end
+
+local function CreateAbandonButton(parent)
+    local button = CreateFrame("Button", nil, parent)
+    button:SetSize(14, 14)
+    SetAbandonArt(button:CreateTexture(nil, "ARTWORK"))
+    local highlight = button:CreateTexture(nil, "HIGHLIGHT")
+    SetAbandonArt(highlight)
+    highlight:SetBlendMode("ADD")
+    highlight:SetAlpha(0.5)
+    button:SetScript("OnLeave", GameTooltip_Hide)
+    return button
+end
+
+local function AbandonOnClick(self)
+    local header = self:GetParent()
+    ConfirmAbandonZone(header.questLogIndex, header.ButtonText:GetText() or "this zone")
+end
+
+local function AbandonOnEnter(self)
+    local header = self:GetParent()
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(("Abandon all quests in %s"):format(header.ButtonText:GetText() or "this zone"), 1, 0.2, 0.2)
+    GameTooltip:AddLine("Asks for confirmation first.", 1, 1, 1)
+    GameTooltip:Show()
+end
+
 local function IsZoneHeader(frame)
     return frame.ButtonText and frame.CollapseButton and frame.questLogIndex and frame:IsShown()
 end
@@ -201,7 +341,14 @@ local function RefreshZoneBoxes()
                 box:SetScript("OnClick", ZoneBoxOnClick)
                 box:SetScript("OnEnter", ZoneBoxOnEnter)
                 header.QuestTrackToggleBox = box
+
+                local abandon = CreateAbandonButton(header)
+                abandon:SetPoint("RIGHT", box, "LEFT", -BOX_GAP, 0)
+                abandon:SetScript("OnClick", AbandonOnClick)
+                abandon:SetScript("OnEnter", AbandonOnEnter)
+                header.QuestTrackToggleAbandon = abandon
             end
+            header.QuestTrackToggleAbandon:SetShown(#AbandonableZoneQuests(header.questLogIndex) > 0)
             local ids = ZoneQuestIDs(header.questLogIndex)
             box:SetShown(#ids > 0)
             box.Check:SetShown(#ids > 0 and CountTracked(ids) == #ids)
@@ -218,10 +365,6 @@ local function AnyHeaderExpanded()
         end
     end
     return false
-end
-
-local function HasAtlas(atlas)
-    return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) ~= nil
 end
 
 local function FindZoneHeader()
