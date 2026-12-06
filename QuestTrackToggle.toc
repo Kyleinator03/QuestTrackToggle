@@ -2,7 +2,7 @@
 ## Title: QuestTrackToggle
 ## Notes: Untrack all quests with one click, then restore them later.
 ## Author: Kyleinator
-## Version: 1.0.0
+## Version: 1.1.0
 ## SavedVariablesPerCharacter: QuestTrackToggleDB
 
 QuestTrackToggle.lua

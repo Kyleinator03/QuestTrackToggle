@@ -3,8 +3,10 @@ local ADDON_NAME = ...
 local MAX_WATCHES = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
 local MANUAL_WATCH = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
 local BUTTON_WIDTH, BUTTON_HEIGHT, STRIP_HEIGHT = 90, 22, 37
+local ALL_ROW_HEIGHT, ALL_ROW_GAP = 22, 4
+local MINUS_ATLAS, PLUS_ATLAS = "common-button-list-minus", "common-button-list-plus"
 
-local button
+local button, allRow
 
 local function Print(msg)
     print("|cff33ff99QuestTrackToggle|r: " .. msg)
@@ -95,6 +97,78 @@ local function UpdateButton()
     end
 end
 
+local function AnyHeaderExpanded()
+    for i = 1, NumLogEntries() do
+        local info = C_QuestLog.GetInfo(i)
+        if info and info.isHeader and not info.isCollapsed then
+            return true
+        end
+    end
+    return false
+end
+
+local function HasAtlas(atlas)
+    return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) ~= nil
+end
+
+local function UpdateAllRow()
+    if not allRow then
+        return
+    end
+    local icon = allRow.Icon
+    if AnyHeaderExpanded() then
+        icon:SetAtlas(MINUS_ATLAS, true)
+    elseif HasAtlas(PLUS_ATLAS) then
+        icon:SetAtlas(PLUS_ATLAS, true)
+    else
+        icon:SetTexture("Interface\\Buttons\\UI-PlusButton-Up")
+        icon:SetSize(16, 16)
+    end
+end
+
+local function CollapseAll()
+    CollapseQuestHeader(0)
+    UpdateAllRow()
+end
+
+local function ExpandAll()
+    ExpandQuestHeader(0)
+    UpdateAllRow()
+end
+
+local function ToggleCollapse()
+    if AnyHeaderExpanded() then
+        CollapseAll()
+    else
+        ExpandAll()
+    end
+end
+
+local function CreateAllRow()
+    allRow = CreateFrame("Button", "QuestTrackToggleAllRow", QuestMapFrame.QuestsFrame)
+    allRow:SetHeight(ALL_ROW_HEIGHT)
+    allRow:SetPoint("LEFT", QuestMapFrame.QuestsFrame, "TOPLEFT", 0, -STRIP_HEIGHT / 2)
+    allRow:SetPoint("RIGHT", button, "LEFT", -ALL_ROW_GAP, 0)
+    allRow:SetFrameLevel(button:GetFrameLevel())
+
+    local bg = allRow:CreateTexture(nil, "BACKGROUND")
+    bg:SetAtlas("common-button-list-collapseExpand")
+    bg:SetAllPoints()
+    allRow:SetHighlightAtlas("common-button-list-collapseExpand", "ADD")
+
+    allRow.Icon = allRow:CreateTexture(nil, "ARTWORK")
+    allRow.Icon:SetPoint("RIGHT", -8, 0)
+
+    local text = allRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    text:SetPoint("LEFT", 8, 0)
+    text:SetText("All")
+
+    allRow:SetScript("OnClick", ToggleCollapse)
+    allRow:SetScript("OnShow", UpdateAllRow)
+
+    UpdateAllRow()
+end
+
 local shifting = false
 
 local function ShiftList()
@@ -147,6 +221,7 @@ local function CreateButton()
     button:SetScript("OnLeave", GameTooltip_Hide)
 
     UpdateButton()
+    CreateAllRow()
 end
 
 local events = CreateFrame("Frame")
@@ -164,8 +239,18 @@ events:SetScript("OnEvent", function(_, event, arg1)
         CreateButton()
     else
         UpdateButton()
+        UpdateAllRow()
     end
 end)
 
 SLASH_QUESTTRACKTOGGLE1 = "/qtt"
-SlashCmdList.QUESTTRACKTOGGLE = Toggle
+SlashCmdList.QUESTTRACKTOGGLE = function(msg)
+    msg = strlower(strtrim(msg or ""))
+    if msg == "collapse" then
+        CollapseAll()
+    elseif msg == "expand" then
+        ExpandAll()
+    else
+        Toggle()
+    end
+end
