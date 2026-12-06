@@ -2,7 +2,7 @@ local ADDON_NAME = ...
 
 local MAX_WATCHES = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
 local MANUAL_WATCH = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
-local BUTTON_WIDTH, BUTTON_HEIGHT, STRIP_HEIGHT = 90, 22, 32
+local BUTTON_WIDTH, BUTTON_HEIGHT, STRIP_HEIGHT = 90, 22, 37
 
 local button
 
@@ -128,7 +128,7 @@ local function CreateButton()
         end
     end)
 
-    button:SetPoint("TOPRIGHT", QuestMapFrame.QuestsFrame, "TOPRIGHT", -2, -5)
+    button:SetPoint("TOPRIGHT", QuestMapFrame.QuestsFrame, "TOPRIGHT", 0, -5)
     button:SetFrameLevel(QuestScrollFrame:GetFrameLevel() + 10)
 
     button:SetScript("OnClick", Toggle)
