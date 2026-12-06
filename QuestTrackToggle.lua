@@ -2,7 +2,7 @@ local ADDON_NAME = ...
 
 local MAX_WATCHES = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
 local MANUAL_WATCH = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
-local BUTTON_WIDTH, BUTTON_HEIGHT, GAP = 90, 22, 4
+local BUTTON_WIDTH, BUTTON_HEIGHT, STRIP_HEIGHT = 90, 22, 26
 
 local button
 
@@ -95,15 +95,21 @@ local function UpdateButton()
     end
 end
 
-local function MakeRoomBeside(searchBox, width)
-    for i = 1, searchBox:GetNumPoints() do
-        local point, relativeTo, relativePoint, x, y = searchBox:GetPoint(i)
-        if point:find("RIGHT") then
-            searchBox:SetPoint(point, relativeTo, relativePoint, x - width, y)
+local shifting = false
+
+local function ShiftList()
+    if shifting then
+        return
+    end
+    for i = 1, QuestScrollFrame:GetNumPoints() do
+        local point, relativeTo, relativePoint, x, y = QuestScrollFrame:GetPoint(i)
+        if point == "TOPLEFT" then
+            shifting = true
+            QuestScrollFrame:SetPoint(point, relativeTo, relativePoint, x, y - STRIP_HEIGHT)
+            shifting = false
             return
         end
     end
-    searchBox:SetWidth(searchBox:GetWidth() - width)
 end
 
 local function CreateButton()
@@ -114,15 +120,16 @@ local function CreateButton()
     button = CreateFrame("Button", "QuestTrackToggleButton", QuestMapFrame.QuestsFrame, "UIPanelButtonTemplate")
     button:SetSize(BUTTON_WIDTH, BUTTON_HEIGHT)
 
-    local searchBox = QuestScrollFrame.SearchBox
-    if searchBox and searchBox:IsShown() then
-        MakeRoomBeside(searchBox, BUTTON_WIDTH + GAP)
-        button:SetPoint("LEFT", searchBox, "RIGHT", GAP, 0)
-        button:SetFrameLevel(searchBox:GetFrameLevel() + 1)
-    else
-        button:SetPoint("TOPRIGHT", QuestScrollFrame, "TOPRIGHT", -12, -8)
-        button:SetFrameLevel(QuestScrollFrame:GetFrameLevel() + 10)
-    end
+    ShiftList()
+    -- Blizzard re-anchors the list on layout changes; only a fresh TOPLEFT needs shifting again.
+    hooksecurefunc(QuestScrollFrame, "SetPoint", function(_, point)
+        if point == "TOPLEFT" then
+            ShiftList()
+        end
+    end)
+
+    button:SetPoint("TOP", QuestMapFrame.QuestsFrame, "TOP", 0, -3)
+    button:SetFrameLevel(QuestScrollFrame:GetFrameLevel() + 10)
 
     button:SetScript("OnClick", Toggle)
     button:SetScript("OnShow", UpdateButton)
