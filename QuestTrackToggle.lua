@@ -176,6 +176,18 @@ local function ZoneBoxOnEnter(self)
     GameTooltip:Show()
 end
 
+local function AlignAllBox(header, box)
+    if not allRow or allRow.boxAligned then
+        return
+    end
+    local boxRight, headerRight = box:GetRight(), header:GetRight()
+    if boxRight and headerRight then
+        allRow.Box:ClearAllPoints()
+        allRow.Box:SetPoint("RIGHT", allRow, "RIGHT", boxRight - headerRight, 0)
+        allRow.boxAligned = true
+    end
+end
+
 local function RefreshZoneBoxes()
     if not QuestScrollFrame then
         return
@@ -193,6 +205,7 @@ local function RefreshZoneBoxes()
             local ids = ZoneQuestIDs(header.questLogIndex)
             box:SetShown(#ids > 0)
             box.Check:SetShown(#ids > 0 and CountTracked(ids) == #ids)
+            AlignAllBox(header, box)
         end
     end
 end
