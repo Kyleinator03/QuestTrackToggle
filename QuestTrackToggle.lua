@@ -190,6 +190,35 @@ local function AbandonableZoneQuests(headerIndex)
     return quests
 end
 
+local function IsComplete(id)
+    return C_QuestLog.IsComplete ~= nil and C_QuestLog.IsComplete(id) == true
+end
+
+local function IsGrey(info)
+    local level = info.difficultyLevel or info.level
+    local trivial = QuestDifficultyColors and QuestDifficultyColors.trivial
+    if not level or level == 0 or not trivial then
+        return false
+    end
+    local color = GetQuestDifficultyColor(level, info.isScaling, info.questID)
+    return color == trivial or (color ~= nil and color.font == trivial.font)
+end
+
+local function GreyQuests()
+    local quests = {}
+    for i = 1, NumLogEntries() do
+        local info = C_QuestLog.GetInfo(i)
+        if IsQuestEntry(info) and IsGrey(info) and CanAbandon(info.questID) and not IsComplete(info.questID) then
+            quests[#quests + 1] = info
+        end
+    end
+    return quests
+end
+
+local function DescribeQuests(n, data)
+    return ("%d %squest%s%s"):format(n, data.kind and (data.kind .. " ") or "", n == 1 and "" or "s", data.zone and (" in " .. data.zone) or "")
+end
+
 local function IsInLog(id)
     if C_QuestLog.GetLogIndexForQuestID then
         return C_QuestLog.GetLogIndexForQuestID(id) ~= nil
@@ -223,9 +252,9 @@ local function AbandonQuests(data)
         end
         local done = #attempted - left
         if left > 0 then
-            Print(("Abandoned %d of %d quests in %s."):format(done, #attempted, data.zone))
+            Print(("Abandoned %d of %s."):format(done, DescribeQuests(#attempted, data)))
         else
-            Print(("Abandoned %d quest%s in %s."):format(done, done == 1 and "" or "s", data.zone))
+            Print(("Abandoned %s."):format(DescribeQuests(done, data)))
         end
     end)
 end
@@ -244,8 +273,7 @@ StaticPopupDialogs[ABANDON_POPUP] = {
     preferredIndex = 3,
 }
 
-local function ConfirmAbandonZone(headerIndex, zone)
-    local quests = AbandonableZoneQuests(headerIndex)
+local function ConfirmAbandon(quests, data)
     if #quests == 0 then
         return
     end
@@ -261,25 +289,40 @@ local function ConfirmAbandonZone(headerIndex, zone)
         lines[#lines + 1] = ("...and %d more"):format(#quests - POPUP_LIST_MAX)
     end
 
-    local text = ("Abandon %d quest%s in %s?\n\n%s"):format(#quests, #quests == 1 and "" or "s", zone, table.concat(lines, "\n"))
-    StaticPopup_Show(ABANDON_POPUP, text, nil, { ids = ids, zone = zone })
+    data.ids = ids
+    local text = ("Abandon %s?\n\n%s"):format(DescribeQuests(#quests, data), table.concat(lines, "\n"))
+    StaticPopup_Show(ABANDON_POPUP, text, nil, data)
 end
 
-local function SetAbandonArt(texture)
+local function ConfirmAbandonZone(headerIndex, zone)
+    ConfirmAbandon(AbandonableZoneQuests(headerIndex), { zone = zone })
+end
+
+local function ConfirmAbandonGrey()
+    local quests = GreyQuests()
+    if #quests == 0 then
+        Print("No grey quests to abandon.")
+        return
+    end
+    ConfirmAbandon(quests, { kind = "grey" })
+end
+
+local function SetAbandonArt(texture, grey)
     if HasAtlas(ABANDON_ATLAS) then
         texture:SetAtlas(ABANDON_ATLAS)
     else
         texture:SetTexture(ABANDON_TEXTURE)
     end
+    texture:SetDesaturated(grey == true)
     texture:SetAllPoints()
 end
 
-local function CreateAbandonButton(parent)
+local function CreateAbandonButton(parent, grey)
     local button = CreateFrame("Button", nil, parent)
     button:SetSize(14, 14)
-    SetAbandonArt(button:CreateTexture(nil, "ARTWORK"))
+    SetAbandonArt(button:CreateTexture(nil, "ARTWORK"), grey)
     local highlight = button:CreateTexture(nil, "HIGHLIGHT")
-    SetAbandonArt(highlight)
+    SetAbandonArt(highlight, grey)
     highlight:SetBlendMode("ADD")
     highlight:SetAlpha(0.5)
     button:SetScript("OnLeave", GameTooltip_Hide)
@@ -413,6 +456,8 @@ local function UpdateAllRow()
     end
 
     allRow.Box.Check:SetShown(C_QuestLog.GetNumQuestWatches() > 0)
+    allRow.Grey.count = #GreyQuests()
+    allRow.Grey:SetShown(allRow.Grey.count > 0)
 
     if relayout then
         QuestScrollFrame.Contents:Layout()
@@ -454,6 +499,13 @@ local function AllBoxOnEnter(self)
     GameTooltip:Show()
 end
 
+local function GreyOnEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(("Abandon all grey quests (%d)"):format(self.count or 0), 0.6, 0.6, 0.6)
+    GameTooltip:AddLine("Skips completed quests. Asks for confirmation first.", 1, 1, 1)
+    GameTooltip:Show()
+end
+
 local function Setup()
     if allRow or not (QuestScrollFrame and QuestScrollFrame.Contents and QuestScrollFrame.SearchBox) then
         return
@@ -481,6 +533,11 @@ local function Setup()
     allRow.Box:SetScript("OnClick", Toggle)
     allRow.Box:SetScript("OnEnter", AllBoxOnEnter)
 
+    allRow.Grey = CreateAbandonButton(allRow, true)
+    allRow.Grey:SetPoint("RIGHT", allRow.Box, "LEFT", -BOX_GAP, 0)
+    allRow.Grey:SetScript("OnClick", ConfirmAbandonGrey)
+    allRow.Grey:SetScript("OnEnter", GreyOnEnter)
+
     allRow:SetScript("OnClick", ToggleCollapse)
     QuestScrollFrame.SearchBox:HookScript("OnTextChanged", UpdateAllRow)
     hooksecurefunc(QuestScrollFrame.Contents, "Layout", RefreshZoneBoxes)
@@ -494,6 +551,7 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("QUEST_WATCH_LIST_CHANGED")
 events:RegisterEvent("QUEST_LOG_UPDATE")
+events:RegisterEvent("PLAYER_LEVEL_UP")
 events:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON_NAME then
@@ -514,6 +572,8 @@ SlashCmdList.QUESTTRACKTOGGLE = function(msg)
         CollapseAll()
     elseif msg == "expand" then
         ExpandAll()
+    elseif msg == "grey" or msg == "gray" then
+        ConfirmAbandonGrey()
     else
         Toggle()
     end
