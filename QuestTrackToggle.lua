@@ -3,7 +3,7 @@ local ADDON_NAME = ...
 local MAX_WATCHES = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
 local MANUAL_WATCH = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
 local BUTTON_WIDTH, BUTTON_HEIGHT, STRIP_HEIGHT = 90, 22, 37
-local ALL_ROW_HEIGHT, ALL_ROW_GAP = 22, 4
+local ALL_ROW_WIDTH, ALL_ROW_HEIGHT = 289, 22
 local MINUS_ATLAS, PLUS_ATLAS = "common-button-list-minus", "common-button-list-plus"
 
 local button, allRow
@@ -111,10 +111,41 @@ local function HasAtlas(atlas)
     return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) ~= nil
 end
 
+local function FindZoneHeader()
+    for _, child in ipairs({ QuestScrollFrame.Contents:GetChildren() }) do
+        if child.ButtonText and child.layoutIndex and child:IsShown() then
+            return child
+        end
+    end
+end
+
+local function MatchZoneHeader()
+    local header = FindZoneHeader()
+    if not header then
+        return false
+    end
+    allRow:SetWidth(header:GetWidth())
+    allRow.leftPadding = header.leftPadding
+    allRow.topPadding = header.topPadding
+    allRow.matched = true
+    return true
+end
+
 local function UpdateAllRow()
     if not allRow then
         return
     end
+
+    local relayout = false
+    local searching = (QuestScrollFrame.SearchBox:GetText() or "") ~= ""
+    if allRow:IsShown() == searching then
+        allRow:SetShown(not searching)
+        relayout = true
+    end
+    if not allRow.matched and MatchZoneHeader() then
+        relayout = true
+    end
+
     local icon = allRow.Icon
     if AnyHeaderExpanded() then
         icon:SetAtlas(MINUS_ATLAS, true)
@@ -123,6 +154,10 @@ local function UpdateAllRow()
     else
         icon:SetTexture("Interface\\Buttons\\UI-PlusButton-Up")
         icon:SetSize(16, 16)
+    end
+
+    if relayout then
+        QuestScrollFrame.Contents:Layout()
     end
 end
 
@@ -145,11 +180,10 @@ local function ToggleCollapse()
 end
 
 local function CreateAllRow()
-    allRow = CreateFrame("Button", "QuestTrackToggleAllRow", QuestMapFrame.QuestsFrame)
-    allRow:SetHeight(ALL_ROW_HEIGHT)
-    allRow:SetPoint("LEFT", QuestMapFrame.QuestsFrame, "TOPLEFT", 0, -STRIP_HEIGHT / 2)
-    allRow:SetPoint("RIGHT", button, "LEFT", -ALL_ROW_GAP, 0)
-    allRow:SetFrameLevel(button:GetFrameLevel())
+    allRow = CreateFrame("Button", "QuestTrackToggleAllRow", QuestScrollFrame.Contents)
+    allRow:SetSize(ALL_ROW_WIDTH, ALL_ROW_HEIGHT)
+    -- Blizzard numbers its list rows from 1 on every refresh, so 0 always sorts first.
+    allRow.layoutIndex = 0
 
     local bg = allRow:CreateTexture(nil, "BACKGROUND")
     bg:SetAtlas("common-button-list-collapseExpand")
@@ -164,9 +198,10 @@ local function CreateAllRow()
     text:SetText("All")
 
     allRow:SetScript("OnClick", ToggleCollapse)
-    allRow:SetScript("OnShow", UpdateAllRow)
+    QuestScrollFrame.SearchBox:HookScript("OnTextChanged", UpdateAllRow)
 
     UpdateAllRow()
+    QuestScrollFrame.Contents:Layout()
 end
 
 local shifting = false
