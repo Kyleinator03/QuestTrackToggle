@@ -412,7 +412,7 @@ local function CellOnEnter(self)
     end
     local style = CELL_STYLES[self.result.kind] or CELL_STYLES.CANT
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(self.name)
+    GameTooltip:SetText(shareRun and shareRun.fullNames[self.name] or self.name)
     GameTooltip:AddLine(self.result.msg or style.label, 1, 1, 1, true)
     GameTooltip:Show()
 end
@@ -484,15 +484,26 @@ local function CreateShareWindow()
     return f
 end
 
+local function ColumnOnEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(shareRun and shareRun.fullNames[self.name] or self.name)
+    GameTooltip:Show()
+end
+
 local function GetColumn(f, j)
-    local label = f.columns[j]
-    if not label then
-        label = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-        label:SetWidth(COL_WIDTH)
-        label:SetWordWrap(false)
-        f.columns[j] = label
+    local column = f.columns[j]
+    if not column then
+        column = CreateFrame("Frame", nil, f)
+        column:SetSize(COL_WIDTH, 14)
+        column:EnableMouse(true)
+        column.Text = column:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        column.Text:SetAllPoints()
+        column.Text:SetWordWrap(false)
+        column:SetScript("OnEnter", ColumnOnEnter)
+        column:SetScript("OnLeave", GameTooltip_Hide)
+        f.columns[j] = column
     end
-    return label
+    return column
 end
 
 local function GetRow(f, i)
@@ -584,10 +595,11 @@ function UpdateShareWindow()
 
     local top = -PAD - 22
     for j, name in ipairs(s.members) do
-        local label = GetColumn(f, j)
-        label:SetPoint("TOPLEFT", PAD + NAME_WIDTH + (j - 1) * COL_WIDTH, top)
-        label:SetText(name)
-        label:Show()
+        local column = GetColumn(f, j)
+        column:SetPoint("TOPLEFT", PAD + NAME_WIDTH + (j - 1) * COL_WIDTH, top)
+        column.name = name
+        column.Text:SetText(name)
+        column:Show()
     end
     for j = #s.members + 1, #f.columns do
         f.columns[j]:Hide()
@@ -783,15 +795,32 @@ function AdvanceSharing()
     ShareChanged()
 end
 
+local function NameKey(name)
+    return (strlower(name):gsub("%s", ""))
+end
+
+local function ResolveName(s, raw)
+    local name = raw:gsub("|H.-|h(.-)|h", "%1"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    name = name:gsub("^%[(.*)%]$", "%1")
+    return s.lookup[NameKey(name)]
+        or s.lookup[NameKey(name:match("^[^-]+") or name)]
+        or s.lookup[NameKey(name:match("^%S+") or name)]
+        or name
+end
+
 local function StartSharing(headerIndex, zone)
     local quests = ShareableZoneQuests(headerIndex)
     if #quests == 0 then
         return
     end
     local units = PartyUnits()
-    local members = {}
+    local members, fullNames, lookup = {}, {}, {}
     for i, unit in ipairs(units) do
-        members[i] = UnitName(unit)
+        local short = UnitName(unit)
+        local full = GetUnitName(unit, true) or short
+        members[i], fullNames[short] = short, full
+        lookup[NameKey(full)] = short
+        lookup[NameKey(short)] = short
     end
     local entries = {}
     for i, info in ipairs(quests) do
@@ -799,7 +828,7 @@ local function StartSharing(headerIndex, zone)
         MarkHas(entries[i], units)
     end
     sharing = {
-        zone = zone, members = members, entries = entries, queue = { unpack(entries) },
+        zone = zone, members = members, fullNames = fullNames, lookup = lookup, entries = entries, queue = { unpack(entries) },
         total = #entries, step = 0, pending = {}, expected = {}, answered = {},
         done = 0, shared = 0, declined = 0, completed = 0, skipped = 0, alreadyHad = 0,
     }
@@ -864,7 +893,7 @@ local function OnSystemMessage(msg)
     for _, p in ipairs(pushPatterns) do
         local name = msg:match(p.pattern)
         if name then
-            OnPushReply(p.kind, name:match("^[^-]+") or name, msg)
+            OnPushReply(p.kind, ResolveName(sharing, name), msg)
             return
         end
     end
