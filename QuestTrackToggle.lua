@@ -8,8 +8,11 @@ local BOX_ATLAS, CHECK_ATLAS = "QuestLog-icon-ticksquare", "QuestLog-icon-checkm
 local ICON_RIGHT_OFFSET, BOX_GAP = 8, 6
 local ABANDON_ATLAS, ABANDON_TEXTURE = "common-icon-redx", "Interface\\RaidFrame\\ReadyCheck-NotReady"
 local ABANDON_POPUP, POPUP_LIST_MAX = "QUESTTRACKTOGGLE_ABANDON_ZONE", 10
+local SHARE_TEXTURE = "Interface\\GossipFrame\\AvailableQuestIcon"
+local QUICK_WAIT, ANSWER_WAIT, RETRY_WAIT, MAX_TRIES = 3, 60, 5, 3
 
-local allRow
+local allRow, sharing, pushPatterns
+local RefreshZoneBoxes
 
 local function Print(msg)
     print("|cff33ff99QuestTrackToggle|r: " .. msg)
@@ -342,6 +345,319 @@ local function AbandonOnEnter(self)
     GameTooltip:Show()
 end
 
+local function PartyUnits()
+    local units = {}
+    for i = 1, GetNumSubgroupMembers() do
+        local unit = "party" .. i
+        if UnitExists(unit) and UnitIsConnected(unit) then
+            units[#units + 1] = unit
+        end
+    end
+    return units
+end
+
+local function MissingNames(id, units)
+    local names = {}
+    for _, unit in ipairs(units) do
+        if not C_QuestLog.IsUnitOnQuest(unit, id) then
+            names[#names + 1] = (UnitName(unit))
+        end
+    end
+    return names
+end
+
+local function ShareableZoneQuests(headerIndex)
+    local quests = {}
+    local units = PartyUnits()
+    if #units == 0 or not C_QuestLog.IsPushableQuest then
+        return quests
+    end
+    for _, info in ipairs(ZoneQuests(headerIndex)) do
+        if C_QuestLog.IsPushableQuest(info.questID) and #MissingNames(info.questID, units) > 0 then
+            quests[#quests + 1] = info
+        end
+    end
+    return quests
+end
+
+local function PushQuest(id)
+    local selected = C_QuestLog.GetSelectedQuest and C_QuestLog.GetSelectedQuest()
+    C_QuestLog.SetSelectedQuest(id)
+    QuestLogPushQuest()
+    if selected and selected ~= 0 and selected ~= id and IsInLog(selected) then
+        C_QuestLog.SetSelectedQuest(selected)
+    end
+end
+
+local function RefreshShareTooltip()
+    local owner = GameTooltip:IsShown() and GameTooltip:GetOwner()
+    if owner and owner.isShareButton and owner:IsShown() and owner:IsMouseOver() then
+        owner:GetScript("OnEnter")(owner)
+    end
+end
+
+local function ShareChanged()
+    RefreshZoneBoxes()
+    RefreshShareTooltip()
+end
+
+local function FinishSharing(reason)
+    local s = sharing
+    sharing = nil
+    if reason then
+        Print(("Stopped sharing %s quests (%s). Shared %d of %d."):format(s.zone, reason, s.shared, s.total))
+    else
+        local extras = {}
+        if s.declined > 0 then
+            extras[#extras + 1] = ("%d declined"):format(s.declined)
+        end
+        if s.skipped > 0 then
+            extras[#extras + 1] = ("%d skipped"):format(s.skipped)
+        end
+        if s.alreadyHad > 0 then
+            extras[#extras + 1] = ("%d already had"):format(s.alreadyHad)
+        end
+        local suffix = #extras > 0 and (" (" .. table.concat(extras, ", ") .. ")") or ""
+        Print(("Shared %d of %d %s quest%s%s."):format(s.shared, s.total, s.zone, s.total == 1 and "" or "s", suffix))
+    end
+    ShareChanged()
+end
+
+local function SettleCurrent(s)
+    local entry = s.current
+    s.current = nil
+    if not entry then
+        return
+    end
+    if entry.busy and entry.tries < MAX_TRIES then
+        entry.retryAt = GetTime() + RETRY_WAIT
+        s.queue[#s.queue + 1] = entry
+        return
+    end
+    s.done = s.done + 1
+    if entry.accepted then
+        s.shared = s.shared + 1
+    elseif entry.declined then
+        s.declined = s.declined + 1
+    else
+        s.skipped = s.skipped + 1
+    end
+end
+
+local AdvanceSharing
+
+local function WaitFor(s, seconds, onlyIfIdle)
+    local step = s.step
+    C_Timer.After(seconds, function()
+        if sharing == s and s.step == step and not (onlyIfIdle and next(s.pending)) then
+            AdvanceSharing()
+        end
+    end)
+end
+
+function AdvanceSharing()
+    local s = sharing
+    SettleCurrent(s)
+
+    local units = PartyUnits()
+    local entry, missing
+    while #s.queue > 0 do
+        entry = table.remove(s.queue, 1)
+        missing = IsInLog(entry.id) and MissingNames(entry.id, units) or {}
+        if #missing > 0 then
+            break
+        end
+        s.done = s.done + 1
+        if entry.accepted then
+            s.shared = s.shared + 1
+        else
+            s.alreadyHad = s.alreadyHad + 1
+        end
+        entry = nil
+    end
+    if not entry then
+        FinishSharing()
+        return
+    end
+    local delay = (entry.retryAt or 0) - GetTime()
+    if delay > 0 then
+        table.insert(s.queue, 1, entry)
+        s.step = s.step + 1
+        WaitFor(s, delay, false)
+        ShareChanged()
+        return
+    end
+
+    entry.tries = entry.tries + 1
+    entry.busy = false
+    s.current = entry
+    s.expected = missing
+    s.answered, s.pending = {}, {}
+    s.step = s.step + 1
+    PushQuest(entry.id)
+    WaitFor(s, QUICK_WAIT, true)
+    WaitFor(s, ANSWER_WAIT, false)
+    ShareChanged()
+end
+
+local function StartSharing(headerIndex, zone)
+    local quests = ShareableZoneQuests(headerIndex)
+    if #quests == 0 then
+        return
+    end
+    local queue = {}
+    for i, info in ipairs(quests) do
+        queue[i] = { id = info.questID, title = info.title or ("Quest " .. info.questID), tries = 0 }
+    end
+    sharing = {
+        zone = zone, queue = queue, total = #queue, step = 0,
+        done = 0, shared = 0, declined = 0, skipped = 0, alreadyHad = 0,
+    }
+    AdvanceSharing()
+end
+
+local function BuildPushPatterns()
+    pushPatterns = {}
+    for key, fmt in pairs(_G) do
+        local kind = type(key) == "string" and type(fmt) == "string" and key:match("^ERR_QUEST_PUSH_(.+)_S$")
+        if kind then
+            local pattern = fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)")
+            pushPatterns[#pushPatterns + 1] = { kind = kind, pattern = "^" .. pattern .. "$" }
+        end
+    end
+end
+
+local function AllAnswered(s)
+    for _, name in ipairs(s.expected) do
+        if not s.answered[name] then
+            return false
+        end
+    end
+    return true
+end
+
+local function OnPushReply(kind, name)
+    local s, entry = sharing, sharing.current
+    s.answered[name] = true
+    if kind == "SUCCESS" then
+        s.pending[name] = true
+    else
+        s.pending[name] = nil
+        if kind == "ACCEPTED" then
+            entry.accepted = true
+        elseif kind == "DECLINED" then
+            entry.declined = true
+        elseif kind == "BUSY" then
+            entry.busy = true
+            local plan = entry.tries < MAX_TRIES and "will retry" or "giving up on"
+            Print(("%s was busy, %s %s."):format(name, plan, entry.title))
+        end
+    end
+
+    if not next(s.pending) and AllAnswered(s) then
+        AdvanceSharing()
+    else
+        ShareChanged()
+    end
+end
+
+local function OnSystemMessage(msg)
+    if not (sharing and sharing.current and msg) then
+        return
+    end
+    if not pushPatterns then
+        BuildPushPatterns()
+    end
+    for _, p in ipairs(pushPatterns) do
+        local name = msg:match(p.pattern)
+        if name then
+            OnPushReply(p.kind, name:match("^[^-]+") or name)
+            return
+        end
+    end
+end
+
+local function ShareOnClick(self)
+    local header = self:GetParent()
+    local zone = header.ButtonText:GetText() or "this zone"
+    if sharing then
+        if sharing.zone == zone then
+            FinishSharing("cancelled")
+        end
+        return
+    end
+    StartSharing(header.questLogIndex, zone)
+end
+
+local function ShareOnEnter(self)
+    local zone = self:GetParent().ButtonText:GetText() or "this zone"
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if sharing and sharing.zone == zone then
+        GameTooltip:SetText(("Sharing %s quests (%d/%d)"):format(zone, sharing.done, sharing.total))
+        if sharing.current then
+            GameTooltip:AddLine("Now: " .. sharing.current.title, 1, 1, 1)
+        end
+        local waiting = {}
+        for name in pairs(sharing.pending) do
+            waiting[#waiting + 1] = name
+        end
+        if #waiting > 0 then
+            table.sort(waiting)
+            GameTooltip:AddLine("Waiting on: " .. table.concat(waiting, ", "), 1, 1, 1)
+        end
+        GameTooltip:AddLine("Click to cancel.", 0.6, 0.6, 0.6)
+    elseif sharing then
+        GameTooltip:SetText(("Already sharing %s quests."):format(sharing.zone), 0.6, 0.6, 0.6)
+    else
+        GameTooltip:SetText(("Share %d quest%s in %s your party is missing"):format(self.count, self.count == 1 and "" or "s", zone))
+        GameTooltip:AddLine("Sends one at a time, waiting for everyone to answer.", 1, 1, 1)
+    end
+    GameTooltip:Show()
+end
+
+local function CreateShareButton(parent)
+    local button = CreateFrame("Button", nil, parent)
+    button:SetSize(14, 14)
+    button.isShareButton = true
+
+    button.Icon = button:CreateTexture(nil, "ARTWORK")
+    button.Icon:SetTexture(SHARE_TEXTURE)
+    button.Icon:SetAllPoints()
+    local highlight = button:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetTexture(SHARE_TEXTURE)
+    highlight:SetAllPoints()
+    highlight:SetBlendMode("ADD")
+    highlight:SetAlpha(0.5)
+
+    button.Counter = button:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    button.Counter:SetPoint("RIGHT")
+
+    button:SetScript("OnClick", ShareOnClick)
+    button:SetScript("OnEnter", ShareOnEnter)
+    button:SetScript("OnLeave", GameTooltip_Hide)
+    return button
+end
+
+local function UpdateShareButton(header)
+    local button = header.QuestTrackToggleShare
+    local zone = header.ButtonText:GetText()
+    if sharing and sharing.zone == zone then
+        button.Icon:Hide()
+        button.Counter:SetText(("%d/%d"):format(sharing.done, sharing.total))
+        button.Counter:Show()
+        button:SetWidth(math.max(14, button.Counter:GetStringWidth()))
+        button:SetAlpha(1)
+        button:Show()
+        return
+    end
+    button.Counter:Hide()
+    button.Icon:Show()
+    button:SetWidth(14)
+    button.count = #ShareableZoneQuests(header.questLogIndex)
+    button:SetShown(button.count > 0)
+    button:SetAlpha(sharing and 0.4 or 1)
+end
+
 local function IsZoneHeader(frame)
     return frame.ButtonText and frame.CollapseButton and frame.questLogIndex and frame:IsShown()
 end
@@ -371,7 +687,7 @@ local function AlignAllBox(header, box)
     end
 end
 
-local function RefreshZoneBoxes()
+function RefreshZoneBoxes()
     if not QuestScrollFrame then
         return
     end
@@ -390,7 +706,12 @@ local function RefreshZoneBoxes()
                 abandon:SetScript("OnClick", AbandonOnClick)
                 abandon:SetScript("OnEnter", AbandonOnEnter)
                 header.QuestTrackToggleAbandon = abandon
+
+                local share = CreateShareButton(header)
+                share:SetPoint("RIGHT", abandon, "LEFT", -BOX_GAP, 0)
+                header.QuestTrackToggleShare = share
             end
+            UpdateShareButton(header)
             header.QuestTrackToggleAbandon:SetShown(#AbandonableZoneQuests(header.questLogIndex) > 0)
             local ids = ZoneQuestIDs(header.questLogIndex)
             box:SetShown(#ids > 0)
@@ -552,6 +873,9 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("QUEST_WATCH_LIST_CHANGED")
 events:RegisterEvent("QUEST_LOG_UPDATE")
 events:RegisterEvent("PLAYER_LEVEL_UP")
+events:RegisterEvent("CHAT_MSG_SYSTEM")
+events:RegisterEvent("GROUP_ROSTER_UPDATE")
+events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
 events:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON_NAME then
@@ -560,6 +884,10 @@ events:SetScript("OnEvent", function(_, event, arg1)
         Setup()
     elseif event == "PLAYER_LOGIN" then
         Setup()
+    elseif event == "CHAT_MSG_SYSTEM" then
+        OnSystemMessage(arg1)
+    elseif event == "GROUP_ROSTER_UPDATE" and sharing and not IsInGroup() then
+        FinishSharing("left the group")
     else
         Refresh()
     end
