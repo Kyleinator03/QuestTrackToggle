@@ -570,7 +570,7 @@ end
 
 local function StatusText(s)
     if s.finished then
-        return s.stopReason and ("Stopped: " .. s.stopReason .. ".") or "Finished."
+        return s.note or (s.stopReason and ("Stopped: " .. s.stopReason .. ".")) or "Finished."
     end
     if s.retryAt then
         return ("Retrying %s in %ds"):format(s.retryTitle, math.max(1, math.ceil(s.retryAt - GetTime())))
@@ -815,9 +815,6 @@ local function ResolveName(s, raw)
 end
 
 local function StartSharing(headerIndex, zone)
-    if #ShareableZoneQuests(headerIndex) == 0 then
-        return
-    end
     local units = PartyUnits()
     local members, fullNames, lookup = {}, {}, {}
     for i, unit in ipairs(units) do
@@ -841,6 +838,14 @@ local function StartSharing(headerIndex, zone)
                 entry.settled = true
             end
         end
+    end
+    if #queue == 0 then
+        shareRun = {
+            zone = zone, members = members, fullNames = fullNames, entries = entries, finished = true,
+            summary = zone .. ": nothing to share", note = "Your party has every shareable quest.",
+        }
+        ShowShareWindow()
+        return
     end
     sharing = {
         zone = zone, members = members, fullNames = fullNames, lookup = lookup, entries = entries, queue = queue,
@@ -935,9 +940,12 @@ local function ShareOnEnter(self)
         GameTooltip:AddLine("Click to show the status window.", 0.6, 0.6, 0.6)
     elseif sharing then
         GameTooltip:SetText(("Already sharing %s quests."):format(sharing.zone), 0.6, 0.6, 0.6)
-    else
+    elseif self.count > 0 then
         GameTooltip:SetText(("Share %d quest%s in %s your party is missing"):format(self.count, self.count == 1 and "" or "s", zone))
         GameTooltip:AddLine("Sends one at a time, waiting for everyone to answer.", 1, 1, 1)
+    else
+        GameTooltip:SetText(("Your party has every shareable quest in %s."):format(zone))
+        GameTooltip:AddLine("Click to see who has what.", 1, 1, 1)
     end
     GameTooltip:Show()
 end
@@ -981,7 +989,7 @@ local function UpdateShareButton(header)
     button.Icon:Show()
     button:SetWidth(14)
     button.count = #ShareableZoneQuests(header.questLogIndex)
-    button:SetShown(button.count > 0)
+    button:SetShown(GetNumSubgroupMembers() > 0 and #ZoneQuests(header.questLogIndex) > 0)
     button:SetAlpha(sharing and 0.4 or 1)
 end
 
