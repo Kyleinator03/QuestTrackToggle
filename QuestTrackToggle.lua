@@ -396,7 +396,8 @@ local CELL_STYLES = {
     DECLINED = { icon = READY_CHECK .. "NotReady", label = "Declined" },
     BUSY = { text = "busy", r = 1, g = 0.6, b = 0, label = "Busy" },
     HAS = { text = "has", r = 0.6, g = 0.6, b = 0.6, label = "Already on this quest" },
-    TIMEOUT = { text = "?", r = 1, g = 0.6, b = 0, label = "No answer" },
+    ALREADY_DONE = { text = "done", r = 0.3, g = 1, b = 0.3, label = "Already completed this quest" },
+    TIMEOUT = { text = "?", r = 1, g = 0.6, b = 0, label = "No answer (they may have already completed it)" },
     CANT = { text = "can't", r = 1, g = 0.3, b = 0.3, label = "Can't take this quest" },
 }
 CELL_STYLES.ONQUEST = CELL_STYLES.HAS
@@ -649,7 +650,7 @@ end
 
 local function Record(entry, name, kind, msg)
     local old = entry.results[name]
-    if old and old.kind == "ACCEPTED" then
+    if old and (old.kind == "ACCEPTED" or old.kind == "ALREADY_DONE") then
         return
     end
     entry.results[name] = { kind = kind, msg = msg }
@@ -673,6 +674,9 @@ function FinishSharing(reason)
         local extras = {}
         if s.declined > 0 then
             extras[#extras + 1] = ("%d declined"):format(s.declined)
+        end
+        if s.completed > 0 then
+            extras[#extras + 1] = ("%d already completed"):format(s.completed)
         end
         if s.skipped > 0 then
             extras[#extras + 1] = ("%d skipped"):format(s.skipped)
@@ -712,6 +716,8 @@ local function SettleCurrent(s)
         s.shared = s.shared + 1
     elseif entry.declined then
         s.declined = s.declined + 1
+    elseif entry.completed then
+        s.completed = s.completed + 1
     else
         s.skipped = s.skipped + 1
     end
@@ -795,7 +801,7 @@ local function StartSharing(headerIndex, zone)
     sharing = {
         zone = zone, members = members, entries = entries, queue = { unpack(entries) },
         total = #entries, step = 0, pending = {}, expected = {}, answered = {},
-        done = 0, shared = 0, declined = 0, skipped = 0, alreadyHad = 0,
+        done = 0, shared = 0, declined = 0, completed = 0, skipped = 0, alreadyHad = 0,
     }
     shareRun = sharing
     ShowShareWindow()
@@ -834,6 +840,8 @@ local function OnPushReply(kind, name, msg)
             entry.accepted = true
         elseif kind == "DECLINED" then
             entry.declined = true
+        elseif kind == "ALREADY_DONE" then
+            entry.completed = true
         elseif kind == "BUSY" then
             entry.busy = true
         end
@@ -847,7 +855,7 @@ local function OnPushReply(kind, name, msg)
 end
 
 local function OnSystemMessage(msg)
-    if not (sharing and sharing.current and msg) then
+    if not (sharing and sharing.current and type(msg) == "string") then
         return
     end
     if not pushPatterns then
@@ -1149,9 +1157,11 @@ events:RegisterEvent("QUEST_WATCH_LIST_CHANGED")
 events:RegisterEvent("QUEST_LOG_UPDATE")
 events:RegisterEvent("PLAYER_LEVEL_UP")
 events:RegisterEvent("CHAT_MSG_SYSTEM")
+events:RegisterEvent("UI_ERROR_MESSAGE")
+events:RegisterEvent("UI_INFO_MESSAGE")
 events:RegisterEvent("GROUP_ROSTER_UPDATE")
 events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
-events:SetScript("OnEvent", function(_, event, arg1)
+events:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON_NAME then
             QuestTrackToggleDB = QuestTrackToggleDB or {}
@@ -1161,6 +1171,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
         Setup()
     elseif event == "CHAT_MSG_SYSTEM" then
         OnSystemMessage(arg1)
+    elseif event == "UI_ERROR_MESSAGE" or event == "UI_INFO_MESSAGE" then
+        OnSystemMessage(type(arg2) == "string" and arg2 or arg1)
     elseif event == "GROUP_ROSTER_UPDATE" and sharing and not IsInGroup() then
         FinishSharing("left the group")
     else
