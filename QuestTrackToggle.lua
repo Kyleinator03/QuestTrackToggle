@@ -520,6 +520,9 @@ local function GetRow(f, i)
         row.Title:SetWidth(NAME_WIDTH - 18)
         row.Title:SetJustifyH("LEFT")
         row.Title:SetWordWrap(false)
+        row.Unsharable = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        row.Unsharable:SetPoint("LEFT", NAME_WIDTH, 0)
+        row.Unsharable:SetText("unsharable")
         row.cells = {}
         f.rows[i] = row
     end
@@ -619,12 +622,15 @@ function UpdateShareWindow()
         else
             row.Title:SetTextColor(0.5, 0.5, 0.5)
         end
-        for j, name in ipairs(s.members) do
+        row.Unsharable:SetWidth(#s.members * COL_WIDTH)
+        row.Unsharable:SetShown(entry.unsharable == true)
+        local cellCount = entry.unsharable and 0 or #s.members
+        for j = 1, cellCount do
             local cell = GetCell(row, j)
-            SetCell(cell, name, entry.results[name])
+            SetCell(cell, s.members[j], entry.results[s.members[j]])
             cell:Show()
         end
-        for j = #s.members + 1, #row.cells do
+        for j = cellCount + 1, #row.cells do
             row.cells[j]:Hide()
         end
         row:Show()
@@ -809,8 +815,7 @@ local function ResolveName(s, raw)
 end
 
 local function StartSharing(headerIndex, zone)
-    local quests = ShareableZoneQuests(headerIndex)
-    if #quests == 0 then
+    if #ShareableZoneQuests(headerIndex) == 0 then
         return
     end
     local units = PartyUnits()
@@ -822,14 +827,24 @@ local function StartSharing(headerIndex, zone)
         lookup[NameKey(full)] = short
         lookup[NameKey(short)] = short
     end
-    local entries = {}
-    for i, info in ipairs(quests) do
-        entries[i] = { id = info.questID, title = info.title or ("Quest " .. info.questID), tries = 0, results = {} }
-        MarkHas(entries[i], units)
+    local entries, queue = {}, {}
+    for i, info in ipairs(ZoneQuests(headerIndex)) do
+        local entry = { id = info.questID, title = info.title or ("Quest " .. info.questID), tries = 0, results = {} }
+        entries[i] = entry
+        if not C_QuestLog.IsPushableQuest(entry.id) then
+            entry.unsharable = true
+        else
+            MarkHas(entry, units)
+            if #MissingNames(entry.id, units) > 0 then
+                queue[#queue + 1] = entry
+            else
+                entry.settled = true
+            end
+        end
     end
     sharing = {
-        zone = zone, members = members, fullNames = fullNames, lookup = lookup, entries = entries, queue = { unpack(entries) },
-        total = #entries, step = 0, pending = {}, expected = {}, answered = {},
+        zone = zone, members = members, fullNames = fullNames, lookup = lookup, entries = entries, queue = queue,
+        total = #queue, step = 0, pending = {}, expected = {}, answered = {},
         done = 0, shared = 0, declined = 0, completed = 0, skipped = 0, alreadyHad = 0,
     }
     shareRun = sharing
