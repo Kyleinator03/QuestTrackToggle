@@ -6,7 +6,7 @@ local SYNC_DELAY, HELLO_COOLDOWN, REQUEST_WAIT, QUEUED_WAIT = 2, 10, 20, 120
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
-local SCROLLBAR_WIDTH, OPEN_WIDTH = 22, 52
+local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue = {}, {}, {}, {}
 local outbox, tokens, ticker = {}, BURST, nil
@@ -738,39 +738,39 @@ function UpdateWindow()
     end
 end
 
-local function ShrinkSearchBox(box, by)
-    local points = {}
-    for i = 1, box:GetNumPoints() do
-        points[i] = { box:GetPoint(i) }
+local shifting = false
+
+local function ShiftList()
+    if shifting then
+        return
     end
-    local anchoredRight = false
-    for _, p in ipairs(points) do
-        if p[1]:find("RIGHT") then
-            p[4] = p[4] - by
-            anchoredRight = true
+    for i = 1, QuestScrollFrame:GetNumPoints() do
+        local point, relativeTo, relativePoint, x, y = QuestScrollFrame:GetPoint(i)
+        if point == "TOPLEFT" then
+            shifting = true
+            QuestScrollFrame:SetPoint(point, relativeTo, relativePoint, x, y - STRIP_HEIGHT)
+            shifting = false
+            return
         end
-    end
-    if anchoredRight then
-        box:ClearAllPoints()
-        for _, p in ipairs(points) do
-            box:SetPoint(p[1], p[2], p[3], p[4], p[5])
-        end
-    else
-        box:SetWidth(box:GetWidth() - by)
     end
 end
 
 local function SetupOpenButton()
-    if openButton or not (QuestScrollFrame and QuestScrollFrame.SearchBox) then
+    if openButton or not (QuestMapFrame and QuestMapFrame.QuestsFrame and QuestScrollFrame) then
         return
     end
-    local box = QuestScrollFrame.SearchBox
-    ShrinkSearchBox(box, OPEN_WIDTH + 6)
-    openButton = CreateFrame("Button", "QuestTrackTogglePartyButton", box:GetParent(), "UIPanelButtonTemplate")
-    openButton:SetSize(OPEN_WIDTH, 22)
+    ShiftList()
+    -- Blizzard re-anchors the list on layout changes; only a fresh TOPLEFT needs shifting again.
+    hooksecurefunc(QuestScrollFrame, "SetPoint", function(_, point)
+        if point == "TOPLEFT" then
+            ShiftList()
+        end
+    end)
+    openButton = CreateFrame("Button", "QuestTrackTogglePartyButton", QuestMapFrame.QuestsFrame, "UIPanelButtonTemplate")
+    openButton:SetSize(OPEN_WIDTH, OPEN_HEIGHT)
     openButton:SetText("Party")
-    openButton:SetPoint("LEFT", box, "RIGHT", 6, 0)
-    openButton:SetFrameLevel(box:GetFrameLevel() + 2)
+    openButton:SetPoint("TOPRIGHT", QuestMapFrame.QuestsFrame, "TOPRIGHT", 0, -(STRIP_HEIGHT - OPEN_HEIGHT) / 2)
+    openButton:SetFrameLevel(QuestScrollFrame:GetFrameLevel() + 10)
     openButton:SetScript("OnClick", function()
         ns.TogglePartyWindow()
     end)
