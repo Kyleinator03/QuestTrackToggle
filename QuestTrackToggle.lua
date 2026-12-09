@@ -8,8 +8,11 @@ local BOX_ATLAS, CHECK_ATLAS = "QuestLog-icon-ticksquare", "QuestLog-icon-checkm
 local ICON_RIGHT_OFFSET, BOX_GAP = 8, 6
 local ABANDON_ATLAS, ABANDON_TEXTURE = "common-icon-redx", "Interface\\RaidFrame\\ReadyCheck-NotReady"
 local ABANDON_POPUP, POPUP_LIST_MAX = "QUESTTRACKTOGGLE_ABANDON_ZONE", 10
+local SHARE_TEXTURE = "Interface\\GossipFrame\\AvailableQuestIcon"
+local QUICK_WAIT, ANSWER_WAIT, RETRY_WAIT, MAX_TRIES = 3, 60, 5, 3
 
-local allRow
+local allRow, sharing, pushPatterns
+local RefreshZoneBoxes
 
 local function Print(msg)
     print("|cff33ff99QuestTrackToggle|r: " .. msg)
@@ -342,6 +345,654 @@ local function AbandonOnEnter(self)
     GameTooltip:Show()
 end
 
+local function PartyUnits()
+    local units = {}
+    for i = 1, GetNumSubgroupMembers() do
+        local unit = "party" .. i
+        if UnitExists(unit) and UnitIsConnected(unit) then
+            units[#units + 1] = unit
+        end
+    end
+    return units
+end
+
+local function MissingNames(id, units)
+    local names = {}
+    for _, unit in ipairs(units) do
+        if not C_QuestLog.IsUnitOnQuest(unit, id) then
+            names[#names + 1] = (UnitName(unit))
+        end
+    end
+    return names
+end
+
+local function ShareableZoneQuests(headerIndex)
+    local quests = {}
+    local units = PartyUnits()
+    if #units == 0 or not C_QuestLog.IsPushableQuest then
+        return quests
+    end
+    for _, info in ipairs(ZoneQuests(headerIndex)) do
+        if C_QuestLog.IsPushableQuest(info.questID) and #MissingNames(info.questID, units) > 0 then
+            quests[#quests + 1] = info
+        end
+    end
+    return quests
+end
+
+local function PushQuest(id)
+    local selected = C_QuestLog.GetSelectedQuest and C_QuestLog.GetSelectedQuest()
+    C_QuestLog.SetSelectedQuest(id)
+    QuestLogPushQuest()
+    if selected and selected ~= 0 and selected ~= id and IsInLog(selected) then
+        C_QuestLog.SetSelectedQuest(selected)
+    end
+end
+
+local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
+local CELL_STYLES = {
+    SUCCESS = { icon = READY_CHECK .. "Waiting", label = "Deciding..." },
+    ACCEPTED = { icon = READY_CHECK .. "Ready", label = "Accepted" },
+    DECLINED = { icon = READY_CHECK .. "NotReady", label = "Declined" },
+    BUSY = { text = "busy", r = 1, g = 0.6, b = 0, label = "Busy" },
+    HAS = { text = "has", r = 0.6, g = 0.6, b = 0.6, label = "Already on this quest" },
+    ALREADY_DONE = { text = "done", r = 0.3, g = 1, b = 0.3, label = "Already completed this quest" },
+    TIMEOUT = { text = "?", r = 1, g = 0.6, b = 0, label = "No answer (they may have already completed it)" },
+    CANT = { text = "can't", r = 1, g = 0.3, b = 0.3, label = "Can't take this quest" },
+}
+CELL_STYLES.ONQUEST = CELL_STYLES.HAS
+local ROW_HEIGHT, NAME_WIDTH, COL_WIDTH, PAD, MIN_WIDTH = 16, 200, 64, 12, 300
+
+local shareRun, shareWindow
+local FinishSharing, UpdateShareWindow
+
+local function CellOnEnter(self)
+    if not self.result then
+        return
+    end
+    local style = CELL_STYLES[self.result.kind] or CELL_STYLES.CANT
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(shareRun and shareRun.fullNames[self.name] or self.name)
+    GameTooltip:AddLine(self.result.msg or style.label, 1, 1, 1, true)
+    GameTooltip:Show()
+end
+
+local function SaveWindowPosition(self)
+    self:StopMovingOrSizing()
+    local point, _, relativePoint, x, y = self:GetPoint()
+    QuestTrackToggleDB.sharePos = { point, relativePoint, x, y }
+end
+
+local function CreateShareWindow()
+    local f = CreateFrame("Frame", "QuestTrackToggleShareWindow", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    f:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 16,
+        insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    f:SetBackdropColor(0, 0, 0, 0.9)
+    f:SetFrameStrata("DIALOG")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", SaveWindowPosition)
+    local pos = QuestTrackToggleDB.sharePos
+    if pos then
+        f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
+    else
+        f:SetPoint("CENTER", 0, 120)
+    end
+    tinsert(UISpecialFrames, f:GetName())
+
+    f.Title = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    f.Title:SetPoint("TOPLEFT", PAD, -PAD)
+    f.Title:SetPoint("TOPRIGHT", -30, -PAD)
+    f.Title:SetJustifyH("LEFT")
+    f.Title:SetWordWrap(false)
+
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 0, 0)
+
+    f.Cancel = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    f.Cancel:SetSize(80, 22)
+    f.Cancel:SetPoint("BOTTOMRIGHT", -PAD + 4, PAD - 4)
+    f.Cancel:SetText(CANCEL)
+    f.Cancel:SetScript("OnClick", function()
+        if sharing then
+            FinishSharing("cancelled")
+        end
+    end)
+
+    f.Status = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    f.Status:SetPoint("LEFT", f, "BOTTOMLEFT", PAD, PAD + 7)
+    f.Status:SetJustifyH("LEFT")
+    f.Status:SetWordWrap(false)
+
+    f.columns, f.rows, f.elapsed = {}, {}, 0
+    f:SetScript("OnUpdate", function(self, elapsed)
+        self.elapsed = self.elapsed + elapsed
+        if self.elapsed >= 0.5 then
+            self.elapsed = 0
+            if sharing and sharing.retryAt then
+                UpdateShareWindow()
+            end
+        end
+    end)
+    return f
+end
+
+local function ColumnOnEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(shareRun and shareRun.fullNames[self.name] or self.name)
+    GameTooltip:Show()
+end
+
+local function GetColumn(f, j)
+    local column = f.columns[j]
+    if not column then
+        column = CreateFrame("Frame", nil, f)
+        column:SetSize(COL_WIDTH, 14)
+        column:EnableMouse(true)
+        column.Text = column:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        column.Text:SetAllPoints()
+        column.Text:SetWordWrap(false)
+        column:SetScript("OnEnter", ColumnOnEnter)
+        column:SetScript("OnLeave", GameTooltip_Hide)
+        f.columns[j] = column
+    end
+    return column
+end
+
+local function GetRow(f, i)
+    local row = f.rows[i]
+    if not row then
+        row = CreateFrame("Frame", nil, f)
+        row:SetHeight(ROW_HEIGHT)
+        row.Marker = row:CreateTexture(nil, "ARTWORK")
+        row.Marker:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+        row.Marker:SetSize(12, 12)
+        row.Marker:SetPoint("LEFT")
+        row.Title = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        row.Title:SetPoint("LEFT", 14, 0)
+        row.Title:SetWidth(NAME_WIDTH - 18)
+        row.Title:SetJustifyH("LEFT")
+        row.Title:SetWordWrap(false)
+        row.Unsharable = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        row.Unsharable:SetPoint("LEFT", NAME_WIDTH, 0)
+        row.Unsharable:SetText("unsharable")
+        row.cells = {}
+        f.rows[i] = row
+    end
+    return row
+end
+
+local function GetCell(row, j)
+    local cell = row.cells[j]
+    if not cell then
+        cell = CreateFrame("Frame", nil, row)
+        cell:SetSize(COL_WIDTH, ROW_HEIGHT)
+        cell:SetPoint("LEFT", NAME_WIDTH + (j - 1) * COL_WIDTH, 0)
+        cell:EnableMouse(true)
+        cell.Icon = cell:CreateTexture(nil, "ARTWORK")
+        cell.Icon:SetSize(14, 14)
+        cell.Icon:SetPoint("CENTER")
+        cell.Text = cell:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        cell.Text:SetPoint("CENTER")
+        cell:SetScript("OnEnter", CellOnEnter)
+        cell:SetScript("OnLeave", GameTooltip_Hide)
+        row.cells[j] = cell
+    end
+    return cell
+end
+
+local function SetCell(cell, name, result)
+    cell.name, cell.result = name, result
+    local style = result and (CELL_STYLES[result.kind] or CELL_STYLES.CANT)
+    if style and style.icon then
+        cell.Icon:SetTexture(style.icon)
+        cell.Icon:Show()
+        cell.Text:Hide()
+        return
+    end
+    cell.Icon:Hide()
+    if style then
+        cell.Text:SetText(style.text)
+        cell.Text:SetTextColor(style.r, style.g, style.b)
+    else
+        cell.Text:SetText("·")
+        cell.Text:SetTextColor(0.5, 0.5, 0.5)
+    end
+    cell.Text:Show()
+end
+
+local function StatusText(s)
+    if s.finished then
+        return s.note or (s.stopReason and ("Stopped: " .. s.stopReason .. ".")) or "Finished."
+    end
+    if s.retryAt then
+        return ("Retrying %s in %ds"):format(s.retryTitle, math.max(1, math.ceil(s.retryAt - GetTime())))
+    end
+    local waiting = {}
+    for name in pairs(s.pending) do
+        waiting[#waiting + 1] = name
+    end
+    if #waiting > 0 then
+        table.sort(waiting)
+        return "Waiting on " .. table.concat(waiting, ", ")
+    end
+    return "Sending..."
+end
+
+function UpdateShareWindow()
+    local f, s = shareWindow, shareRun
+    if not (f and s and f:IsShown()) then
+        return
+    end
+
+    local width = math.max(MIN_WIDTH, PAD * 2 + NAME_WIDTH + #s.members * COL_WIDTH)
+    f:SetWidth(width)
+    f.Title:SetText(s.finished and s.summary or ("Sharing %s quests  %d/%d"):format(s.zone, s.done, s.total))
+
+    local top = -PAD - 22
+    for j, name in ipairs(s.members) do
+        local column = GetColumn(f, j)
+        column:SetPoint("TOPLEFT", PAD + NAME_WIDTH + (j - 1) * COL_WIDTH, top)
+        column.name = name
+        column.Text:SetText(name)
+        column:Show()
+    end
+    for j = #s.members + 1, #f.columns do
+        f.columns[j]:Hide()
+    end
+
+    top = top - 16
+    for i, entry in ipairs(s.entries) do
+        local row = GetRow(f, i)
+        row:SetPoint("TOPLEFT", PAD, top - (i - 1) * ROW_HEIGHT)
+        row:SetWidth(width - PAD * 2)
+        row.Marker:SetShown(s.current == entry)
+        row.Title:SetText(entry.title)
+        if s.current == entry then
+            row.Title:SetTextColor(1, 1, 1)
+        elseif entry.settled then
+            row.Title:SetTextColor(1, 0.82, 0)
+        else
+            row.Title:SetTextColor(0.5, 0.5, 0.5)
+        end
+        row.Unsharable:SetWidth(#s.members * COL_WIDTH)
+        row.Unsharable:SetShown(entry.unsharable == true)
+        local cellCount = entry.unsharable and 0 or #s.members
+        for j = 1, cellCount do
+            local cell = GetCell(row, j)
+            SetCell(cell, s.members[j], entry.results[s.members[j]])
+            cell:Show()
+        end
+        for j = cellCount + 1, #row.cells do
+            row.cells[j]:Hide()
+        end
+        row:Show()
+    end
+    for i = #s.entries + 1, #f.rows do
+        f.rows[i]:Hide()
+    end
+
+    f:SetHeight(PAD * 2 + 22 + 16 + #s.entries * ROW_HEIGHT + 34)
+    f.Status:SetWidth(width - PAD * 2 - 90)
+    f.Status:SetText(StatusText(s))
+    f.Cancel:SetShown(not s.finished)
+end
+
+local function ShowShareWindow()
+    if not shareWindow then
+        shareWindow = CreateShareWindow()
+    end
+    shareWindow:Show()
+    UpdateShareWindow()
+end
+
+local function RefreshShareTooltip()
+    local owner = GameTooltip:IsShown() and GameTooltip:GetOwner()
+    if owner and owner.isShareButton and owner:IsShown() and owner:IsMouseOver() then
+        owner:GetScript("OnEnter")(owner)
+    end
+end
+
+local function ShareChanged()
+    RefreshZoneBoxes()
+    RefreshShareTooltip()
+    UpdateShareWindow()
+end
+
+local function Record(entry, name, kind, msg)
+    local old = entry.results[name]
+    if old and (old.kind == "ACCEPTED" or old.kind == "ALREADY_DONE") then
+        return
+    end
+    entry.results[name] = { kind = kind, msg = msg }
+end
+
+local function MarkHas(entry, units)
+    for _, unit in ipairs(units) do
+        if C_QuestLog.IsUnitOnQuest(unit, entry.id) then
+            Record(entry, (UnitName(unit)), "HAS")
+        end
+    end
+end
+
+function FinishSharing(reason)
+    local s = sharing
+    sharing = nil
+    s.finished, s.current, s.retryAt, s.stopReason = true, nil, nil, reason
+    if reason then
+        s.summary = ("%s: stopped, shared %d of %d"):format(s.zone, s.shared, s.total)
+    else
+        local extras = {}
+        if s.declined > 0 then
+            extras[#extras + 1] = ("%d declined"):format(s.declined)
+        end
+        if s.completed > 0 then
+            extras[#extras + 1] = ("%d already completed"):format(s.completed)
+        end
+        if s.skipped > 0 then
+            extras[#extras + 1] = ("%d skipped"):format(s.skipped)
+        end
+        if s.alreadyHad > 0 then
+            extras[#extras + 1] = ("%d already had"):format(s.alreadyHad)
+        end
+        local suffix = #extras > 0 and (" (" .. table.concat(extras, ", ") .. ")") or ""
+        s.summary = ("%s: shared %d of %d%s"):format(s.zone, s.shared, s.total, suffix)
+    end
+    Print(s.summary .. (reason and (" (" .. reason .. ").") or "."))
+    ShareChanged()
+end
+
+local function SettleCurrent(s)
+    local entry = s.current
+    s.current = nil
+    if not entry then
+        return
+    end
+    for name in pairs(s.pending) do
+        Record(entry, name, "TIMEOUT")
+    end
+    for _, name in ipairs(s.expected) do
+        if not s.answered[name] then
+            Record(entry, name, "TIMEOUT")
+        end
+    end
+    if entry.busy and entry.tries < MAX_TRIES then
+        entry.retryAt = GetTime() + RETRY_WAIT
+        s.queue[#s.queue + 1] = entry
+        return
+    end
+    entry.settled = true
+    s.done = s.done + 1
+    if entry.accepted then
+        s.shared = s.shared + 1
+    elseif entry.declined then
+        s.declined = s.declined + 1
+    elseif entry.completed then
+        s.completed = s.completed + 1
+    else
+        s.skipped = s.skipped + 1
+    end
+end
+
+local AdvanceSharing
+
+local function WaitFor(s, seconds, onlyIfIdle)
+    local step = s.step
+    C_Timer.After(seconds, function()
+        if sharing == s and s.step == step and not (onlyIfIdle and next(s.pending)) then
+            AdvanceSharing()
+        end
+    end)
+end
+
+function AdvanceSharing()
+    local s = sharing
+    SettleCurrent(s)
+    s.retryAt = nil
+
+    local units = PartyUnits()
+    local entry, missing
+    while #s.queue > 0 do
+        entry = table.remove(s.queue, 1)
+        missing = IsInLog(entry.id) and MissingNames(entry.id, units) or {}
+        if #missing > 0 then
+            break
+        end
+        MarkHas(entry, units)
+        entry.settled = true
+        s.done = s.done + 1
+        if entry.accepted then
+            s.shared = s.shared + 1
+        else
+            s.alreadyHad = s.alreadyHad + 1
+        end
+        entry = nil
+    end
+    if not entry then
+        FinishSharing()
+        return
+    end
+    local delay = (entry.retryAt or 0) - GetTime()
+    if delay > 0 then
+        table.insert(s.queue, 1, entry)
+        s.retryAt, s.retryTitle = entry.retryAt, entry.title
+        s.step = s.step + 1
+        WaitFor(s, delay, false)
+        ShareChanged()
+        return
+    end
+
+    entry.tries = entry.tries + 1
+    entry.busy = false
+    s.current = entry
+    s.expected = missing
+    s.answered, s.pending = {}, {}
+    s.step = s.step + 1
+    PushQuest(entry.id)
+    WaitFor(s, QUICK_WAIT, true)
+    WaitFor(s, ANSWER_WAIT, false)
+    ShareChanged()
+end
+
+local function NameKey(name)
+    return (strlower(name):gsub("%s", ""))
+end
+
+local function ResolveName(s, raw)
+    local name = raw:gsub("|H.-|h(.-)|h", "%1"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    name = name:gsub("^%[(.*)%]$", "%1")
+    return s.lookup[NameKey(name)]
+        or s.lookup[NameKey(name:match("^[^-]+") or name)]
+        or s.lookup[NameKey(name:match("^%S+") or name)]
+        or name
+end
+
+local function StartSharing(headerIndex, zone)
+    local units = PartyUnits()
+    local members, fullNames, lookup = {}, {}, {}
+    for i, unit in ipairs(units) do
+        local short = UnitName(unit)
+        local full = GetUnitName(unit, true) or short
+        members[i], fullNames[short] = short, full
+        lookup[NameKey(full)] = short
+        lookup[NameKey(short)] = short
+    end
+    local entries, queue = {}, {}
+    for i, info in ipairs(ZoneQuests(headerIndex)) do
+        local entry = { id = info.questID, title = info.title or ("Quest " .. info.questID), tries = 0, results = {} }
+        entries[i] = entry
+        if not C_QuestLog.IsPushableQuest(entry.id) then
+            entry.unsharable = true
+        else
+            MarkHas(entry, units)
+            if #MissingNames(entry.id, units) > 0 then
+                queue[#queue + 1] = entry
+            else
+                entry.settled = true
+            end
+        end
+    end
+    if #queue == 0 then
+        shareRun = {
+            zone = zone, members = members, fullNames = fullNames, entries = entries, finished = true,
+            summary = zone .. ": nothing to share", note = "Your party has every shareable quest.",
+        }
+        ShowShareWindow()
+        return
+    end
+    sharing = {
+        zone = zone, members = members, fullNames = fullNames, lookup = lookup, entries = entries, queue = queue,
+        total = #queue, step = 0, pending = {}, expected = {}, answered = {},
+        done = 0, shared = 0, declined = 0, completed = 0, skipped = 0, alreadyHad = 0,
+    }
+    shareRun = sharing
+    ShowShareWindow()
+    AdvanceSharing()
+end
+
+local function BuildPushPatterns()
+    pushPatterns = {}
+    for key, fmt in pairs(_G) do
+        local kind = type(key) == "string" and type(fmt) == "string" and key:match("^ERR_QUEST_PUSH_(.+)_S$")
+        if kind then
+            local pattern = fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)")
+            pushPatterns[#pushPatterns + 1] = { kind = kind, pattern = "^" .. pattern .. "$" }
+        end
+    end
+end
+
+local function AllAnswered(s)
+    for _, name in ipairs(s.expected) do
+        if not s.answered[name] then
+            return false
+        end
+    end
+    return true
+end
+
+local function OnPushReply(kind, name, msg)
+    local s, entry = sharing, sharing.current
+    s.answered[name] = true
+    Record(entry, name, kind, not CELL_STYLES[kind] and msg or nil)
+    if kind == "SUCCESS" then
+        s.pending[name] = true
+    else
+        s.pending[name] = nil
+        if kind == "ACCEPTED" then
+            entry.accepted = true
+        elseif kind == "DECLINED" then
+            entry.declined = true
+        elseif kind == "ALREADY_DONE" then
+            entry.completed = true
+        elseif kind == "BUSY" then
+            entry.busy = true
+        end
+    end
+
+    if not next(s.pending) and AllAnswered(s) then
+        AdvanceSharing()
+    else
+        ShareChanged()
+    end
+end
+
+local function OnSystemMessage(msg)
+    if not (sharing and sharing.current and type(msg) == "string") then
+        return
+    end
+    if not pushPatterns then
+        BuildPushPatterns()
+    end
+    for _, p in ipairs(pushPatterns) do
+        local name = msg:match(p.pattern)
+        if name then
+            OnPushReply(p.kind, ResolveName(sharing, name), msg)
+            return
+        end
+    end
+end
+
+local function ShareOnClick(self)
+    local header = self:GetParent()
+    local zone = header.ButtonText:GetText() or "this zone"
+    if sharing then
+        if sharing.zone == zone then
+            ShowShareWindow()
+        end
+        return
+    end
+    StartSharing(header.questLogIndex, zone)
+end
+
+local function ShareOnEnter(self)
+    local zone = self:GetParent().ButtonText:GetText() or "this zone"
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if sharing and sharing.zone == zone then
+        GameTooltip:SetText(("Sharing %s quests (%d/%d)"):format(zone, sharing.done, sharing.total))
+        GameTooltip:AddLine(StatusText(sharing), 1, 1, 1)
+        GameTooltip:AddLine("Click to show the status window.", 0.6, 0.6, 0.6)
+    elseif sharing then
+        GameTooltip:SetText(("Already sharing %s quests."):format(sharing.zone), 0.6, 0.6, 0.6)
+    elseif self.count > 0 then
+        GameTooltip:SetText(("Share %d quest%s in %s your party is missing"):format(self.count, self.count == 1 and "" or "s", zone))
+        GameTooltip:AddLine("Sends one at a time, waiting for everyone to answer.", 1, 1, 1)
+    else
+        GameTooltip:SetText(("Your party has every shareable quest in %s."):format(zone))
+        GameTooltip:AddLine("Click to see who has what.", 1, 1, 1)
+    end
+    GameTooltip:Show()
+end
+
+local function CreateShareButton(parent)
+    local button = CreateFrame("Button", nil, parent)
+    button:SetSize(14, 14)
+    button.isShareButton = true
+
+    button.Icon = button:CreateTexture(nil, "ARTWORK")
+    button.Icon:SetTexture(SHARE_TEXTURE)
+    button.Icon:SetAllPoints()
+    local highlight = button:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetTexture(SHARE_TEXTURE)
+    highlight:SetAllPoints()
+    highlight:SetBlendMode("ADD")
+    highlight:SetAlpha(0.5)
+
+    button.Counter = button:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    button.Counter:SetPoint("RIGHT")
+
+    button:SetScript("OnClick", ShareOnClick)
+    button:SetScript("OnEnter", ShareOnEnter)
+    button:SetScript("OnLeave", GameTooltip_Hide)
+    return button
+end
+
+local function UpdateShareButton(header)
+    local button = header.QuestTrackToggleShare
+    local zone = header.ButtonText:GetText()
+    if sharing and sharing.zone == zone then
+        button.Icon:Hide()
+        button.Counter:SetText(("%d/%d"):format(sharing.done, sharing.total))
+        button.Counter:Show()
+        button:SetWidth(math.max(14, button.Counter:GetStringWidth()))
+        button:SetAlpha(1)
+        button:Show()
+        return
+    end
+    button.Counter:Hide()
+    button.Icon:Show()
+    button:SetWidth(14)
+    button.count = #ShareableZoneQuests(header.questLogIndex)
+    button:SetShown(GetNumSubgroupMembers() > 0 and #ZoneQuests(header.questLogIndex) > 0)
+    button:SetAlpha(sharing and 0.4 or 1)
+end
+
 local function IsZoneHeader(frame)
     return frame.ButtonText and frame.CollapseButton and frame.questLogIndex and frame:IsShown()
 end
@@ -371,7 +1022,7 @@ local function AlignAllBox(header, box)
     end
 end
 
-local function RefreshZoneBoxes()
+function RefreshZoneBoxes()
     if not QuestScrollFrame then
         return
     end
@@ -390,7 +1041,12 @@ local function RefreshZoneBoxes()
                 abandon:SetScript("OnClick", AbandonOnClick)
                 abandon:SetScript("OnEnter", AbandonOnEnter)
                 header.QuestTrackToggleAbandon = abandon
+
+                local share = CreateShareButton(header)
+                share:SetPoint("RIGHT", abandon, "LEFT", -BOX_GAP, 0)
+                header.QuestTrackToggleShare = share
             end
+            UpdateShareButton(header)
             header.QuestTrackToggleAbandon:SetShown(#AbandonableZoneQuests(header.questLogIndex) > 0)
             local ids = ZoneQuestIDs(header.questLogIndex)
             box:SetShown(#ids > 0)
@@ -552,7 +1208,12 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("QUEST_WATCH_LIST_CHANGED")
 events:RegisterEvent("QUEST_LOG_UPDATE")
 events:RegisterEvent("PLAYER_LEVEL_UP")
-events:SetScript("OnEvent", function(_, event, arg1)
+events:RegisterEvent("CHAT_MSG_SYSTEM")
+events:RegisterEvent("UI_ERROR_MESSAGE")
+events:RegisterEvent("UI_INFO_MESSAGE")
+events:RegisterEvent("GROUP_ROSTER_UPDATE")
+events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
+events:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON_NAME then
             QuestTrackToggleDB = QuestTrackToggleDB or {}
@@ -560,6 +1221,12 @@ events:SetScript("OnEvent", function(_, event, arg1)
         Setup()
     elseif event == "PLAYER_LOGIN" then
         Setup()
+    elseif event == "CHAT_MSG_SYSTEM" then
+        OnSystemMessage(arg1)
+    elseif event == "UI_ERROR_MESSAGE" or event == "UI_INFO_MESSAGE" then
+        OnSystemMessage(type(arg2) == "string" and arg2 or arg1)
+    elseif event == "GROUP_ROSTER_UPDATE" and sharing and not IsInGroup() then
+        FinishSharing("left the group")
     else
         Refresh()
     end
