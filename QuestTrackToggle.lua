@@ -1,4 +1,4 @@
-local ADDON_NAME = ...
+local ADDON_NAME, ns = ...
 
 local MAX_WATCHES = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
 local MANUAL_WATCH = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
@@ -594,7 +594,7 @@ function UpdateShareWindow()
 
     local width = math.max(MIN_WIDTH, PAD * 2 + NAME_WIDTH + #s.members * COL_WIDTH)
     f:SetWidth(width)
-    f.Title:SetText(s.finished and s.summary or ("Sharing %s quests  %d/%d"):format(s.zone, s.done, s.total))
+    f.Title:SetText(s.finished and s.summary or ("Sharing %s  %d/%d"):format(s.label, s.done, s.total))
 
     local top = -PAD - 22
     for j, name in ipairs(s.members) do
@@ -664,6 +664,9 @@ local function ShareChanged()
     RefreshZoneBoxes()
     RefreshShareTooltip()
     UpdateShareWindow()
+    if ns.OnShareChanged then
+        ns.OnShareChanged()
+    end
 end
 
 local function Record(entry, name, kind, msg)
@@ -687,7 +690,7 @@ function FinishSharing(reason)
     sharing = nil
     s.finished, s.current, s.retryAt, s.stopReason = true, nil, nil, reason
     if reason then
-        s.summary = ("%s: stopped, shared %d of %d"):format(s.zone, s.shared, s.total)
+        s.summary = ("%s: stopped, shared %d of %d"):format(s.label, s.shared, s.total)
     else
         local extras = {}
         if s.declined > 0 then
@@ -703,10 +706,15 @@ function FinishSharing(reason)
             extras[#extras + 1] = ("%d already had"):format(s.alreadyHad)
         end
         local suffix = #extras > 0 and (" (" .. table.concat(extras, ", ") .. ")") or ""
-        s.summary = ("%s: shared %d of %d%s"):format(s.zone, s.shared, s.total, suffix)
+        s.summary = ("%s: shared %d of %d%s"):format(s.label, s.shared, s.total, suffix)
     end
-    Print(s.summary .. (reason and (" (" .. reason .. ").") or "."))
+    if not s.quiet then
+        Print(s.summary .. (reason and (" (" .. reason .. ").") or "."))
+    end
     ShareChanged()
+    if ns.OnSharingFinished then
+        ns.OnSharingFinished(s)
+    end
 end
 
 local function SettleCurrent(s)
@@ -814,7 +822,8 @@ local function ResolveName(s, raw)
         or name
 end
 
-local function StartSharing(headerIndex, zone)
+local function StartSharing(quests, label, opts)
+    opts = opts or {}
     local units = PartyUnits()
     local members, fullNames, lookup = {}, {}, {}
     for i, unit in ipairs(units) do
@@ -825,7 +834,7 @@ local function StartSharing(headerIndex, zone)
         lookup[NameKey(short)] = short
     end
     local entries, queue = {}, {}
-    for i, info in ipairs(ZoneQuests(headerIndex)) do
+    for i, info in ipairs(quests) do
         local entry = { id = info.questID, title = info.title or ("Quest " .. info.questID), tries = 0, results = {} }
         entries[i] = entry
         if not C_QuestLog.IsPushableQuest(entry.id) then
@@ -840,20 +849,30 @@ local function StartSharing(headerIndex, zone)
         end
     end
     if #queue == 0 then
-        shareRun = {
-            zone = zone, members = members, fullNames = fullNames, entries = entries, finished = true,
-            summary = zone .. ": nothing to share", note = "Your party has every shareable quest.",
+        local run = {
+            zone = opts.zone, label = label, quiet = opts.quiet, request = opts.request,
+            members = members, fullNames = fullNames, entries = entries, finished = true,
+            summary = label .. ": nothing to share", note = "Your party has every shareable quest.",
         }
-        ShowShareWindow()
+        if not opts.quiet then
+            shareRun = run
+            ShowShareWindow()
+        end
+        if ns.OnSharingFinished then
+            ns.OnSharingFinished(run)
+        end
         return
     end
     sharing = {
-        zone = zone, members = members, fullNames = fullNames, lookup = lookup, entries = entries, queue = queue,
+        zone = opts.zone, label = label, quiet = opts.quiet, request = opts.request,
+        members = members, fullNames = fullNames, lookup = lookup, entries = entries, queue = queue,
         total = #queue, step = 0, pending = {}, expected = {}, answered = {},
         done = 0, shared = 0, declined = 0, completed = 0, skipped = 0, alreadyHad = 0,
     }
-    shareRun = sharing
-    ShowShareWindow()
+    if not opts.quiet then
+        shareRun = sharing
+        ShowShareWindow()
+    end
     AdvanceSharing()
 end
 
@@ -928,7 +947,7 @@ local function ShareOnClick(self)
         end
         return
     end
-    StartSharing(header.questLogIndex, zone)
+    StartSharing(ZoneQuests(header.questLogIndex), zone .. " quests", { zone = zone })
 end
 
 local function ShareOnEnter(self)
@@ -939,7 +958,7 @@ local function ShareOnEnter(self)
         GameTooltip:AddLine(StatusText(sharing), 1, 1, 1)
         GameTooltip:AddLine("Click to show the status window.", 0.6, 0.6, 0.6)
     elseif sharing then
-        GameTooltip:SetText(("Already sharing %s quests."):format(sharing.zone), 0.6, 0.6, 0.6)
+        GameTooltip:SetText(("Already sharing %s."):format(sharing.label), 0.6, 0.6, 0.6)
     elseif self.count > 0 then
         GameTooltip:SetText(("Share %d quest%s in %s your party is missing"):format(self.count, self.count == 1 and "" or "s", zone))
         GameTooltip:AddLine("Sends one at a time, waiting for everyone to answer.", 1, 1, 1)
@@ -1202,6 +1221,19 @@ local function Setup()
     QuestScrollFrame.Contents:Layout()
 end
 
+ns.Print = Print
+ns.NumLogEntries = NumLogEntries
+ns.IsQuestEntry = IsQuestEntry
+ns.IsInLog = IsInLog
+ns.IsComplete = IsComplete
+ns.PartyUnits = PartyUnits
+ns.StartSharing = StartSharing
+ns.ShowShareWindow = ShowShareWindow
+ns.CELL_STYLES = CELL_STYLES
+ns.GetSharing = function()
+    return sharing
+end
+
 local events = CreateFrame("Frame")
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
@@ -1241,6 +1273,8 @@ SlashCmdList.QUESTTRACKTOGGLE = function(msg)
         ExpandAll()
     elseif msg == "grey" or msg == "gray" then
         ConfirmAbandonGrey()
+    elseif msg == "party" then
+        ns.TogglePartyWindow()
     else
         Toggle()
     end
