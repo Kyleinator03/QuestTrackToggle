@@ -6,17 +6,17 @@ local SYNC_DELAY, HELLO_COOLDOWN, REQUEST_WAIT, QUEUED_WAIT, ACCEPT_WAIT = 2, 10
 local FIRST_WAIT, STALL_WAIT = 10, 30
 local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
-local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
+local PAD, TITLE_WIDTH, COL_WIDTH = 12, 230, 56
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
 local ZONE_GAP, QUEST_INDENT, TOTAL_HEIGHT = 4, 36, 24
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
-local loadingUntil = {}
+local loadingUntil, wanted, activeRequest = {}, {}, nil
 local outbox, tokens, ticker = {}, BURST, nil
 local lastSent, rev, syncTimer, forceSync, lastHello = nil, 0, nil, false, -HELLO_COOLDOWN
 local window, openButton, updatePending
-local UpdateWindow, ProcessRequests
+local UpdateWindow, ProcessRequests, RequestNext
 
 local function QueueUpdate()
     if updatePending then
@@ -196,6 +196,8 @@ local function PruneMembers()
         wipe(loadingUntil)
         wipe(requestQueue)
         wipe(requested)
+        wipe(wanted)
+        activeRequest = nil
         wipe(autoAccept)
         wipe(outbox)
         lastSent = nil
@@ -275,12 +277,20 @@ local function OnRequestResult(guid, id, kind, msg)
         requested[id] = { untilTime = GetTime() + QUEUED_WAIT, name = name }
         autoAccept[id] = { untilTime = GetTime() + ACCEPT_WAIT, name = name }
         C_Timer.After(QUEUED_WAIT + 0.1, QueueUpdate)
+        if activeRequest and activeRequest.id == id then
+            activeRequest.untilTime = GetTime() + QUEUED_WAIT
+            C_Timer.After(QUEUED_WAIT + 0.1, RequestNext)
+        end
         ns.Print(("%s is busy sharing; your request for %s is queued."):format(name, title))
         QueueUpdate()
         return
     end
     requested[id] = nil
     autoAccept[id] = nil
+    if activeRequest and activeRequest.id == id then
+        activeRequest = nil
+        C_Timer.After(0.5, RequestNext)
+    end
     QueueUpdate()
     if kind == "ACCEPTED" or kind == "DECLINED" then
         return
@@ -474,6 +484,19 @@ local function ShareState(id, cols)
     return true, "Share with " .. table.concat(missing, ", ") .. "."
 end
 
+local function LogIsFull(cols)
+    return #cols[1].data.order >= C_QuestLog.GetMaxNumQuestsCanAccept()
+end
+
+local function IsWanted(id)
+    for _, wantedID in ipairs(wanted) do
+        if wantedID == id then
+            return true
+        end
+    end
+    return false
+end
+
 local function RequestState(id, cols)
     if cols[1].data.quests[id] then
         return false, "You already have this quest."
@@ -484,6 +507,12 @@ local function RequestState(id, cols)
     local pending = requested[id]
     if pending and pending.untilTime > GetTime() then
         return false, ("Waiting for %s to share it."):format(pending.name)
+    end
+    if IsWanted(id) then
+        return false, "Already waiting to be requested."
+    end
+    if LogIsFull(cols) then
+        return false, "Your quest log is full."
     end
     local blocked
     for i = 2, #cols do
@@ -504,49 +533,139 @@ local function SavePosition(self)
     QuestTrackToggleDB.partyPos = { point, relativePoint, x, y }
 end
 
-local function ButtonOnEnter(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(self:GetText())
-    GameTooltip:AddLine(self.reason, 1, 1, 1, true)
-    GameTooltip:Show()
+local function SendRequest(id, holder)
+    Send(Join("Q", holder.guid, id))
+    requested[id] = { untilTime = GetTime() + REQUEST_WAIT, name = holder.name }
+    autoAccept[id] = { untilTime = GetTime() + ACCEPT_WAIT, name = holder.name }
+    C_Timer.After(REQUEST_WAIT + 0.1, QueueUpdate)
+    QueueUpdate()
 end
 
-local function ShareOnClick(self)
-    local row = self:GetParent()
-    local ok = ShareState(row.questID, Columns())
-    if ok then
-        ns.StartSharing({ { questID = row.questID, title = row.title } }, row.title)
+function RequestNext()
+    if activeRequest and activeRequest.untilTime > GetTime() then
+        return
+    end
+    activeRequest = nil
+    while #wanted > 0 do
+        local cols = Columns()
+        if LogIsFull(cols) then
+            ns.Print(("Your quest log is full; %d quest%s not requested."):format(#wanted, #wanted == 1 and "" or "s"))
+            wipe(wanted)
+            break
+        end
+        local id = table.remove(wanted, 1)
+        local ok, _, holder = RequestState(id, cols)
+        if ok then
+            SendRequest(id, holder)
+            activeRequest = { id = id, untilTime = GetTime() + REQUEST_WAIT }
+            C_Timer.After(REQUEST_WAIT + 0.1, RequestNext)
+            return
+        end
     end
     QueueUpdate()
 end
 
-local function RequestOnClick(self)
-    local row = self:GetParent()
-    local ok, _, holder = RequestState(row.questID, Columns())
-    if ok then
-        Send(Join("Q", holder.guid, row.questID))
-        requested[row.questID] = { untilTime = GetTime() + REQUEST_WAIT, name = holder.name }
-        autoAccept[row.questID] = { untilTime = GetTime() + ACCEPT_WAIT, name = holder.name }
-        C_Timer.After(REQUEST_WAIT + 0.1, QueueUpdate)
+local function ZoneShareState(zone, cols)
+    local quests = {}
+    for _, q in ipairs(zone.quests) do
+        if ShareState(q.id, cols) then
+            quests[#quests + 1] = { questID = q.id, title = q.title }
+        end
     end
-    QueueUpdate()
+    local sharing = ns.GetSharing()
+    if #quests > 0 then
+        return quests, "Share your quests here that someone in your party is missing."
+    elseif #cols == 1 then
+        return quests, "You're not in a party."
+    elseif sharing then
+        return quests, ("Already sharing %s."):format(sharing.label)
+    end
+    return quests, "You have no shareable quests here that your party is missing."
 end
 
-local function CreateRowButton(row, text, onClick)
-    local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    button:SetSize(BUTTON_WIDTH, ROW_HEIGHT - 2)
-    button:SetText(text)
-    button:SetNormalFontObject("GameFontNormalSmall")
-    button:SetHighlightFontObject("GameFontHighlightSmall")
-    button:SetDisabledFontObject("GameFontDisableSmall")
-    if button.SetMotionScriptsWhileDisabled then
-        button:SetMotionScriptsWhileDisabled(true)
+local function ZoneRequestState(zone, cols)
+    local ids, waiting = {}, false
+    for _, q in ipairs(zone.quests) do
+        local pending = requested[q.id]
+        if RequestState(q.id, cols) then
+            ids[#ids + 1] = q.id
+        elseif IsWanted(q.id) or (pending and pending.untilTime > GetTime()) then
+            waiting = true
+        end
     end
-    button:SetScript("OnClick", onClick)
-    button:SetScript("OnEnter", ButtonOnEnter)
-    button:SetScript("OnLeave", GameTooltip_Hide)
-    button.qttParty = true
-    return button
+    if #ids > 0 then
+        return ids, "Ask for the quests here that you're missing, one at a time."
+    elseif waiting then
+        return ids, "Already requested."
+    elseif LogIsFull(cols) then
+        return ids, "Your quest log is full."
+    end
+    return ids, "Nobody online can share a quest here that you need."
+end
+
+local function AddAction(root, text, ok, reason, note, onClick)
+    local button = root:CreateButton(text, onClick)
+    button:SetEnabled(ok)
+    button:SetTooltip(function(tooltip)
+        tooltip:SetText(text)
+        tooltip:AddLine(reason, 1, 1, 1, true)
+        if ok and note then
+            tooltip:AddLine(note, 0.6, 0.6, 0.6, true)
+        end
+    end)
+end
+
+local REQUEST_NOTE = "The game offers a shared quest to everyone in the party who is missing it."
+
+local function OpenQuestMenu(id, title)
+    local cols = Columns()
+    MenuUtil.CreateContextMenu(window, function(_, root)
+        root:CreateTitle(title)
+        local canShare, shareReason = ShareState(id, cols)
+        AddAction(root, "Share with party", canShare, shareReason, nil, function()
+            if ShareState(id, Columns()) then
+                ns.StartSharing({ { questID = id, title = title } }, title)
+            end
+            QueueUpdate()
+        end)
+        local canRequest, requestReason, holder = RequestState(id, cols)
+        local text = holder and ("Request from " .. holder.name) or "Request from party"
+        AddAction(root, text, canRequest, requestReason, REQUEST_NOTE, function()
+            local ok, _, from = RequestState(id, Columns())
+            if ok then
+                SendRequest(id, from)
+            end
+        end)
+    end)
+end
+
+local function CountText(verb, n)
+    if n == 0 then
+        return verb .. " quests"
+    end
+    return ("%s %d quest%s"):format(verb, n, n == 1 and "" or "s")
+end
+
+local function OpenZoneMenu(zone)
+    local cols = Columns()
+    MenuUtil.CreateContextMenu(window, function(_, root)
+        root:CreateTitle(zone.name)
+        local quests, shareReason = ZoneShareState(zone, cols)
+        AddAction(root, CountText("Share", #quests), #quests > 0, shareReason, nil, function()
+            local current = ZoneShareState(zone, Columns())
+            if #current > 0 then
+                ns.StartSharing(current, zone.name .. " quests", { zone = zone.name })
+            end
+            QueueUpdate()
+        end)
+        local ids, requestReason = ZoneRequestState(zone, cols)
+        AddAction(root, CountText("Request", #ids), #ids > 0, requestReason, REQUEST_NOTE, function()
+            for _, id in ipairs((ZoneRequestState(zone, Columns()))) do
+                wanted[#wanted + 1] = id
+            end
+            RequestNext()
+        end)
+    end)
 end
 
 local function TipOnEnter(self)
@@ -560,6 +679,9 @@ local function TipOnEnter(self)
     end
     if self.tip3 then
         GameTooltip:AddLine(self.tip3, 0.6, 0.6, 0.6, true)
+    end
+    if self.hint then
+        GameTooltip:AddLine(self.hint, 0.3, 1, 0.3, true)
     end
     GameTooltip:Show()
 end
@@ -653,11 +775,22 @@ local function IsZoneCollapsed(name)
     return collapsed ~= nil and collapsed[name] == true
 end
 
-local function HeaderOnClick(self)
+local function HeaderOnClick(self, button)
+    if button == "RightButton" then
+        OpenZoneMenu(self.zone)
+        return
+    end
+    local name = self.zone.name
     local collapsed = QuestTrackToggleDB.partyCollapsed or {}
     QuestTrackToggleDB.partyCollapsed = collapsed
-    collapsed[self.zone] = not collapsed[self.zone] or nil
+    collapsed[name] = not collapsed[name] or nil
     UpdateWindow()
+end
+
+local function RowOnMouseUp(self, button)
+    if button == "RightButton" and self.TitleHit:IsShown() then
+        OpenQuestMenu(self.questID, self.title)
+    end
 end
 
 local function GetRow(i)
@@ -665,12 +798,19 @@ local function GetRow(i)
     if not row then
         row = CreateFrame("Frame", nil, window.Content)
         row:SetHeight(ROW_HEIGHT)
+        row:EnableMouse(true)
+        row:SetScript("OnMouseUp", RowOnMouseUp)
         row.Bg = row:CreateTexture(nil, "BACKGROUND")
         row.Bg:SetAllPoints()
         row.Header = CreateFrame("Button", nil, row)
         row.Header:SetAllPoints()
         row.Header:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+        row.Header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         row.Header:SetScript("OnClick", HeaderOnClick)
+        row.Header:SetScript("OnEnter", TipOnEnter)
+        row.Header:SetScript("OnLeave", GameTooltip_Hide)
+        row.Header.hint = "Right-click for options"
+        row.Header.qttParty = true
         row.Header.Icon = row.Header:CreateTexture(nil, "ARTWORK")
         row.Header.Icon:SetSize(14, 14)
         row.Header.Icon:SetPoint("LEFT", 2, 0)
@@ -680,6 +820,8 @@ local function GetRow(i)
         row.TitleHit:SetPoint("LEFT")
         row.TitleHit:SetSize(TITLE_WIDTH - 4, ROW_HEIGHT)
         row.TitleHit:EnableMouse(true)
+        row.TitleHit:SetMouseClickEnabled(false)
+        row.TitleHit.hint = "Right-click for options"
         row.TitleHit:SetScript("OnEnter", TipOnEnter)
         row.TitleHit:SetScript("OnLeave", GameTooltip_Hide)
         row.TitleHit.qttParty = true
@@ -688,8 +830,6 @@ local function GetRow(i)
         row.Text:SetPoint("RIGHT")
         row.Text:SetJustifyH("LEFT")
         row.Text:SetWordWrap(false)
-        row.Share = CreateRowButton(row, "Share", ShareOnClick)
-        row.Request = CreateRowButton(row, "Request", RequestOnClick)
         row.cells = {}
         window.rows[i] = row
     end
@@ -844,11 +984,6 @@ local function SetTotalCell(cell, col)
     end
 end
 
-local function SetButton(button, ok, reason)
-    button:SetEnabled(ok)
-    button.reason = reason
-end
-
 local function StatusText(cols)
     if #cols == 1 then
         return "Not in a party."
@@ -876,8 +1011,7 @@ function UpdateWindow()
     end
     local cols = Columns()
     local zones = BuildZones(cols)
-    local buttonsX = TITLE_WIDTH + #cols * COL_WIDTH + BUTTON_GAP
-    local contentWidth = buttonsX + 2 * BUTTON_WIDTH + BUTTON_GAP
+    local contentWidth = TITLE_WIDTH + #cols * COL_WIDTH
     window:SetWidth(PAD * 2 + contentWidth + SCROLLBAR_WIDTH)
 
     for j, col in ipairs(cols) do
@@ -907,13 +1041,11 @@ function UpdateWindow()
         y = y + ROW_HEIGHT
         row.Bg:SetColorTexture(0.35, 0.45, 0.65, 0.5)
         row.Bg:Show()
-        row.Header.zone = zone.name
+        row.Header.zone, row.Header.tip = zone, zone.name
         row.Header.Icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
         row.Header.Text:SetText(zone.name)
         row.Header:Show()
         row.TitleHit:Hide()
-        row.Share:Hide()
-        row.Request:Hide()
         for j, col in ipairs(cols) do
             local cell = GetCell(row, j)
             SetCountCell(cell, col, zone)
@@ -953,12 +1085,6 @@ function UpdateWindow()
             for j = #cols + 1, #row.cells do
                 row.cells[j]:Hide()
             end
-            row.Share:SetPoint("LEFT", buttonsX, 0)
-            row.Request:SetPoint("LEFT", row.Share, "RIGHT", BUTTON_GAP, 0)
-            SetButton(row.Share, ShareState(q.id, cols))
-            SetButton(row.Request, RequestState(q.id, cols))
-            row.Share:Show()
-            row.Request:Show()
             row:Show()
         end
     end
@@ -1025,7 +1151,7 @@ local function SetupOpenButton()
     openButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText("Party Quests")
-        GameTooltip:AddLine("Everyone's quests in one list, with share and request buttons.", 1, 1, 1, true)
+        GameTooltip:AddLine("Everyone's quests in one list. Right-click a quest or zone to share or request.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     openButton:SetScript("OnLeave", GameTooltip_Hide)
