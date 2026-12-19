@@ -4,6 +4,7 @@ local PREFIX, SEP, REC = "QTT1", "^", "~"
 local CHUNK_SIZE, BURST, TICK = 180, 8, 0.2
 local SYNC_DELAY, HELLO_COOLDOWN, REQUEST_WAIT, QUEUED_WAIT, ACCEPT_WAIT = 2, 10, 20, 120, 120
 local FIRST_WAIT, STALL_WAIT = 10, 30
+local OFFER_POPUP, OFFER_IDS, OFFER_WAIT = "QUESTTRACKTOGGLE_ABANDON_TOO", 18, 1.5
 local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH = 12, 230, 56
@@ -14,6 +15,7 @@ local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
 local loadingUntil, wanted, activeRequest = {}, {}, nil
+local arriving, offers, offerShown = {}, {}, false
 local outbox, tokens, ticker = {}, BURST, nil
 local lastSent, rev, syncTimer, forceSync, lastHello = nil, 0, nil, false, -HELLO_COOLDOWN
 local window, openButton, updatePending
@@ -199,6 +201,8 @@ local function PruneMembers()
         wipe(requested)
         wipe(wanted)
         activeRequest = nil
+        wipe(arriving)
+        wipe(offers)
         wipe(autoAccept)
         wipe(outbox)
         lastSent = nil
@@ -332,6 +336,83 @@ local function OnQuestAccepted(...)
     end
 end
 
+local function AnnounceAbandon(ids, zone)
+    for i = 1, #ids, OFFER_IDS do
+        Send(Join("A", Clean(zone), table.concat(ids, ",", i, math.min(#ids, i + OFFER_IDS - 1))))
+    end
+end
+
+local function ShowNextOffer()
+    if offerShown or InCombatLockdown() then
+        return
+    end
+    while #offers > 0 do
+        local offer = offers[1]
+        local mine, quests = MyQuests().quests, {}
+        for _, id in ipairs(offer.ids) do
+            if mine[id] and ns.CanAbandon(id) then
+                quests[#quests + 1] = { questID = id, title = mine[id].title }
+            end
+        end
+        if #quests > 0 then
+            local list, ids = ns.ListQuests(quests)
+            local data = { ids = ids, zone = offer.zone }
+            local text = ("%s abandoned %s that you also have. Abandon %s too?\n\n%s"):format(
+                offer.name, ns.DescribeQuests(#quests, data), #quests == 1 and "it" or "them", list)
+            local popup = StaticPopup_Show(OFFER_POPUP, text, nil, data)
+            if not popup then
+                C_Timer.After(5, ShowNextOffer)
+                return
+            end
+            offerShown = true
+            popup:Raise()
+            table.remove(offers, 1)
+            return
+        end
+        table.remove(offers, 1)
+    end
+end
+
+StaticPopupDialogs[OFFER_POPUP] = {
+    text = "%s",
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function(_, data)
+        ns.AbandonQuests(data)
+    end,
+    OnHide = function()
+        offerShown = false
+        C_Timer.After(0.5, ShowNextOffer)
+    end,
+    showAlert = true,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+-- A big group arrives as several messages, so wait for a pause before showing one popup.
+local function OnAbandonNews(guid, zone, idText)
+    local offer = arriving[guid]
+    if not offer then
+        offer = { name = UnitName(UnitForGUID(guid)), ids = {}, zone = zone ~= "" and zone or nil }
+        arriving[guid] = offer
+    elseif offer.zone ~= zone then
+        offer.zone = nil
+    end
+    for id in idText:gmatch("%d+") do
+        offer.ids[#offer.ids + 1] = tonumber(id)
+    end
+    local count = #offer.ids
+    C_Timer.After(OFFER_WAIT, function()
+        if arriving[guid] == offer and #offer.ids == count then
+            arriving[guid] = nil
+            offers[#offers + 1] = offer
+            ShowNextOffer()
+        end
+    end)
+end
+
 local function OnAddonMessage(prefix, text, channel)
     if prefix ~= PREFIX or channel ~= "PARTY" or type(text) ~= "string" then
         return
@@ -365,6 +446,11 @@ local function OnAddonMessage(prefix, text, channel)
             elseif not members[guid] then
                 StartLoading(guid, STALL_WAIT)
             end
+        end
+    elseif kind == "A" then
+        local zone, ids = rest:match("^([^%^]*)%^([%d,]+)$")
+        if ids then
+            OnAbandonNews(guid, (zone:gsub("|", "")), ids)
         end
     elseif kind == "Q" then
         local target, id = rest:match("^([^%^]+)%^(%d+)$")
@@ -668,7 +754,7 @@ local function OpenQuestMenu(id, title)
         local canAbandon, abandonReason = AbandonState(id, cols)
         AddAbandon(root, "Abandon", canAbandon, abandonReason, function()
             if AbandonState(id, Columns()) then
-                ns.ConfirmAbandon({ { questID = id, title = title } }, {})
+                ns.ConfirmAbandon({ { questID = id, title = title } }, { onAbandoned = AnnounceAbandon })
             end
         end)
     end)
@@ -702,7 +788,7 @@ local function OpenZoneMenu(zone)
         end)
         local mine, abandonReason = ZoneAbandonState(zone, cols)
         AddAbandon(root, CountText("Abandon", #mine), #mine > 0, abandonReason, function()
-            ns.ConfirmAbandon((ZoneAbandonState(zone, Columns())), { zone = zone.name })
+            ns.ConfirmAbandon((ZoneAbandonState(zone, Columns())), { zone = zone.name, onAbandoned = AnnounceAbandon })
         end)
     end)
 end
@@ -1267,6 +1353,7 @@ events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
 events:RegisterEvent("UNIT_CONNECTION")
 events:RegisterEvent("CHAT_MSG_ADDON")
 events:RegisterEvent("QUEST_DETAIL")
+events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("QUEST_ACCEPTED")
 events:SetScript("OnEvent", function(_, event, ...)
     if event == "CHAT_MSG_ADDON" then
@@ -1274,6 +1361,9 @@ events:SetScript("OnEvent", function(_, event, ...)
         return
     elseif event == "QUEST_DETAIL" then
         OnQuestOffered()
+        return
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        ShowNextOffer()
         return
     elseif event == "QUEST_ACCEPTED" then
         OnQuestAccepted(...)
