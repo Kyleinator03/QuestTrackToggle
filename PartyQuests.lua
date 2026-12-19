@@ -3,6 +3,7 @@ local _, ns = ...
 local PREFIX, SEP, REC = "QTT1", "^", "~"
 local CHUNK_SIZE, BURST, TICK = 180, 8, 0.2
 local SYNC_DELAY, HELLO_COOLDOWN, REQUEST_WAIT, QUEUED_WAIT = 2, 10, 20, 120
+local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
@@ -333,6 +334,23 @@ local function Columns()
     return cols
 end
 
+local function ZoneBefore(a, b)
+    if (a.name == OTHER_ZONE) ~= (b.name == OTHER_ZONE) then
+        return b.name == OTHER_ZONE
+    end
+    return a.name < b.name
+end
+
+local function QuestBefore(a, b)
+    if a.level ~= b.level then
+        return a.level < b.level
+    end
+    if a.title ~= b.title then
+        return a.title < b.title
+    end
+    return a.id < b.id
+end
+
 local function BuildZones(cols)
     local zones, byName, seen = {}, {}, {}
     for _, col in ipairs(cols) do
@@ -341,7 +359,7 @@ local function BuildZones(cols)
                 local q = col.data.quests[id]
                 if not seen[id] then
                     seen[id] = true
-                    local zoneName = q.zone ~= "" and q.zone or "Other"
+                    local zoneName = q.zone ~= "" and q.zone or OTHER_ZONE
                     local zone = byName[zoneName]
                     if not zone then
                         zone = { name = zoneName, quests = {} }
@@ -352,6 +370,10 @@ local function BuildZones(cols)
                 end
             end
         end
+    end
+    table.sort(zones, ZoneBefore)
+    for _, zone in ipairs(zones) do
+        table.sort(zone.quests, QuestBefore)
     end
     return zones
 end
@@ -553,13 +575,32 @@ local function GetColumn(j)
     return column
 end
 
+local function IsZoneCollapsed(name)
+    local collapsed = QuestTrackToggleDB.partyCollapsed
+    return collapsed ~= nil and collapsed[name] == true
+end
+
+local function HeaderOnClick(self)
+    local collapsed = QuestTrackToggleDB.partyCollapsed or {}
+    QuestTrackToggleDB.partyCollapsed = collapsed
+    collapsed[self.zone] = not collapsed[self.zone] or nil
+    UpdateWindow()
+end
+
 local function GetRow(i)
     local row = window.rows[i]
     if not row then
         row = CreateFrame("Frame", nil, window.Content)
         row:SetHeight(ROW_HEIGHT)
-        row.Zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-        row.Zone:SetPoint("LEFT", 2, 0)
+        row.Header = CreateFrame("Button", nil, row)
+        row.Header:SetAllPoints()
+        row.Header:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+        row.Header:SetScript("OnClick", HeaderOnClick)
+        row.Header.Icon = row.Header:CreateTexture(nil, "ARTWORK")
+        row.Header.Icon:SetSize(14, 14)
+        row.Header.Icon:SetPoint("LEFT", 2, 0)
+        row.Header.Text = row.Header:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        row.Header.Text:SetPoint("LEFT", row.Header.Icon, "RIGHT", 4, 0)
         row.TitleHit = CreateFrame("Frame", nil, row)
         row.TitleHit:SetPoint("LEFT")
         row.TitleHit:SetSize(TITLE_WIDTH - 4, ROW_HEIGHT)
@@ -568,7 +609,7 @@ local function GetRow(i)
         row.TitleHit:SetScript("OnLeave", GameTooltip_Hide)
         row.TitleHit.qttParty = true
         row.Text = row.TitleHit:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-        row.Text:SetPoint("LEFT", 10, 0)
+        row.Text:SetPoint("LEFT", 20, 0)
         row.Text:SetPoint("RIGHT")
         row.Text:SetJustifyH("LEFT")
         row.Text:SetWordWrap(false)
@@ -678,8 +719,11 @@ function UpdateWindow()
         local row = GetRow(i)
         row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
         row:SetWidth(contentWidth)
-        row.Zone:SetText(zone.name)
-        row.Zone:Show()
+        local collapsed = IsZoneCollapsed(zone.name)
+        row.Header.zone = zone.name
+        row.Header.Icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+        row.Header.Text:SetText(collapsed and ("%s (%d)"):format(zone.name, #zone.quests) or zone.name)
+        row.Header:Show()
         row.TitleHit:Hide()
         row.Share:Hide()
         row.Request:Hide()
@@ -688,13 +732,13 @@ function UpdateWindow()
         end
         row:Show()
 
-        for _, q in ipairs(zone.quests) do
+        for _, q in ipairs(collapsed and {} or zone.quests) do
             i = i + 1
             row = GetRow(i)
             row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
             row:SetWidth(contentWidth)
             row.questID, row.title = q.id, q.title
-            row.Zone:Hide()
+            row.Header:Hide()
             local level = q.level and q.level > 0 and q.level
             row.Text:SetText(level and ("[%d] %s"):format(level, q.title) or q.title)
             local color = level and GetQuestDifficultyColor(level)
