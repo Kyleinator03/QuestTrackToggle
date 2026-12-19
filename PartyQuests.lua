@@ -800,6 +800,16 @@ local function RowPartOnMouseUp(self, button)
     end
 end
 
+local function RowPartOnEnter(self)
+    self:GetParent().Glow:Show()
+    TipOnEnter(self)
+end
+
+local function RowPartOnLeave(self)
+    self:GetParent().Glow:Hide()
+    GameTooltip_Hide()
+end
+
 local function GetRow(i)
     local row = window.rows[i]
     if not row then
@@ -807,13 +817,17 @@ local function GetRow(i)
         row:SetHeight(ROW_HEIGHT)
         row.Bg = row:CreateTexture(nil, "BACKGROUND")
         row.Bg:SetAllPoints()
+        row.Glow = row:CreateTexture(nil, "BORDER")
+        row.Glow:SetAllPoints()
+        row.Glow:SetTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+        row.Glow:SetBlendMode("ADD")
+        row.Glow:Hide()
         row.Header = CreateFrame("Button", nil, row)
         row.Header:SetAllPoints()
-        row.Header:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
         row.Header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         row.Header:SetScript("OnClick", HeaderOnClick)
-        row.Header:SetScript("OnEnter", TipOnEnter)
-        row.Header:SetScript("OnLeave", GameTooltip_Hide)
+        row.Header:SetScript("OnEnter", RowPartOnEnter)
+        row.Header:SetScript("OnLeave", RowPartOnLeave)
         row.Header.hint = "Right-click for options"
         row.Header.qttParty = true
         row.Header.Icon = row.Header:CreateTexture(nil, "ARTWORK")
@@ -823,16 +837,16 @@ local function GetRow(i)
         row.Header.Text:SetPoint("LEFT", row.Header.Icon, "RIGHT", 4, 0)
         row.TitleHit = CreateFrame("Frame", nil, row)
         row.TitleHit:SetPoint("LEFT")
-        row.TitleHit:SetSize(TITLE_WIDTH - 4, ROW_HEIGHT)
+        row.TitleHit:SetSize(TITLE_WIDTH, ROW_HEIGHT)
         row.TitleHit:EnableMouse(true)
         row.TitleHit:SetScript("OnMouseUp", RowPartOnMouseUp)
         row.TitleHit.hint = "Right-click for options"
-        row.TitleHit:SetScript("OnEnter", TipOnEnter)
-        row.TitleHit:SetScript("OnLeave", GameTooltip_Hide)
+        row.TitleHit:SetScript("OnEnter", RowPartOnEnter)
+        row.TitleHit:SetScript("OnLeave", RowPartOnLeave)
         row.TitleHit.qttParty = true
         row.Text = row.TitleHit:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
         row.Text:SetPoint("LEFT", QUEST_INDENT, 0)
-        row.Text:SetPoint("RIGHT")
+        row.Text:SetPoint("RIGHT", -4, 0)
         row.Text:SetJustifyH("LEFT")
         row.Text:SetWordWrap(false)
         row.cells = {}
@@ -883,8 +897,8 @@ local function GetCell(row, j)
         cell.Icon:SetPoint("CENTER")
         cell.Text = cell:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
         cell.Text:SetPoint("CENTER")
-        cell:SetScript("OnEnter", TipOnEnter)
-        cell:SetScript("OnLeave", GameTooltip_Hide)
+        cell:SetScript("OnEnter", row.Glow and RowPartOnEnter or TipOnEnter)
+        cell:SetScript("OnLeave", row.Glow and RowPartOnLeave or GameTooltip_Hide)
         cell.qttParty = true
         row.cells[j] = cell
     end
@@ -1063,6 +1077,10 @@ function UpdateWindow()
     end
     for j = #cols + 1, #window.columns do
         window.columns[j]:Hide()
+    end
+
+    for _, row in ipairs(window.rows) do
+        row.Glow:Hide()
     end
 
     local i, y = 0, 0
