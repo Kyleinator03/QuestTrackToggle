@@ -544,6 +544,16 @@ local function Has(col, id)
     return col.online and C_QuestLog.IsUnitOnQuest(col.unit, id) == true
 end
 
+local function CountOnline(cols)
+    local online = 0
+    for i = 2, #cols do
+        if cols[i].online then
+            online = online + 1
+        end
+    end
+    return online
+end
+
 local function ShareState(id, cols)
     local mine = cols[1].data.quests[id]
     if not mine then
@@ -554,6 +564,10 @@ local function ShareState(id, cols)
     end
     if #cols == 1 then
         return false, "You're not in a party."
+    end
+    local online = CountOnline(cols)
+    if online == 0 then
+        return false, "Nobody else in your party is online."
     end
     local sharing = ns.GetSharing()
     if sharing then
@@ -566,7 +580,7 @@ local function ShareState(id, cols)
         end
     end
     if #missing == 0 then
-        return false, "Everyone in your party already has it."
+        return false, online < #cols - 1 and "Everyone online already has it." or "Everyone in your party already has it."
     end
     return true, "Share with " .. table.concat(missing, ", ") .. "."
 end
@@ -664,10 +678,12 @@ local function ZoneShareState(zone, cols)
         return quests, "Share your quests here that someone in your party is missing."
     elseif #cols == 1 then
         return quests, "You're not in a party."
+    elseif CountOnline(cols) == 0 then
+        return quests, "Nobody else in your party is online."
     elseif sharing then
         return quests, ("Already sharing %s."):format(sharing.label)
     end
-    return quests, "You have no shareable quests here that your party is missing."
+    return quests, "You have no shareable quests here that anyone online is missing."
 end
 
 local function ZoneRequestState(zone, cols)
