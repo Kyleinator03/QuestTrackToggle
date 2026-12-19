@@ -285,7 +285,8 @@ local function ConfirmAbandon(quests, data)
     for i, info in ipairs(quests) do
         ids[i] = info.questID
         if i <= POPUP_LIST_MAX then
-            lines[#lines + 1] = info.title or ("Quest " .. info.questID)
+            local title = info.title or ("Quest " .. info.questID)
+            lines[#lines + 1] = IsComplete(info.questID) and title .. " |cff4dff4d(ready to turn in)|r" or title
         end
     end
     if #quests > POPUP_LIST_MAX then
@@ -294,7 +295,10 @@ local function ConfirmAbandon(quests, data)
 
     data.ids = ids
     local text = ("Abandon %s?\n\n%s"):format(DescribeQuests(#quests, data), table.concat(lines, "\n"))
-    StaticPopup_Show(ABANDON_POPUP, text, nil, data)
+    local popup = StaticPopup_Show(ABANDON_POPUP, text, nil, data)
+    if popup then
+        popup:Raise()
+    end
 end
 
 local function ConfirmAbandonZone(headerIndex, zone)
@@ -1226,6 +1230,8 @@ ns.NumLogEntries = NumLogEntries
 ns.IsQuestEntry = IsQuestEntry
 ns.IsInLog = IsInLog
 ns.IsComplete = IsComplete
+ns.CanAbandon = CanAbandon
+ns.ConfirmAbandon = ConfirmAbandon
 ns.PartyUnits = PartyUnits
 ns.StartSharing = StartSharing
 ns.ShowShareWindow = ShowShareWindow

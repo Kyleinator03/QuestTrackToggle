@@ -604,6 +604,29 @@ local function ZoneRequestState(zone, cols)
     return ids, "Nobody online can share a quest here that you need."
 end
 
+local function AbandonState(id, cols)
+    if not cols[1].data.quests[id] then
+        return false, "You don't have this quest."
+    end
+    if not ns.CanAbandon(id) then
+        return false, "This quest can't be abandoned."
+    end
+    return true, "Remove it from your quest log. Asks for confirmation first."
+end
+
+local function ZoneAbandonState(zone, cols)
+    local quests = {}
+    for _, q in ipairs(zone.quests) do
+        if AbandonState(q.id, cols) then
+            quests[#quests + 1] = { questID = q.id, title = q.title }
+        end
+    end
+    if #quests > 0 then
+        return quests, "Remove all your quests here from your quest log. Asks for confirmation first."
+    end
+    return quests, "You have no quests here that can be abandoned."
+end
+
 local function AddAction(root, text, ok, reason, note, onClick)
     local button = root:CreateButton(text, onClick)
     button:SetEnabled(ok)
@@ -614,6 +637,11 @@ local function AddAction(root, text, ok, reason, note, onClick)
             tooltip:AddLine(note, 0.6, 0.6, 0.6, true)
         end
     end)
+end
+
+local function AddAbandon(root, text, ok, reason, onClick)
+    root:CreateDivider()
+    AddAction(root, ok and "|cffff4d4d" .. text .. "|r" or text, ok, reason, nil, onClick)
 end
 
 local REQUEST_NOTE = "The game offers a shared quest to everyone in the party who is missing it."
@@ -635,6 +663,12 @@ local function OpenQuestMenu(id, title)
             local ok, _, from = RequestState(id, Columns())
             if ok then
                 SendRequest(id, from)
+            end
+        end)
+        local canAbandon, abandonReason = AbandonState(id, cols)
+        AddAbandon(root, "Abandon", canAbandon, abandonReason, function()
+            if AbandonState(id, Columns()) then
+                ns.ConfirmAbandon({ { questID = id, title = title } }, {})
             end
         end)
     end)
@@ -665,6 +699,10 @@ local function OpenZoneMenu(zone)
                 wanted[#wanted + 1] = id
             end
             RequestNext()
+        end)
+        local mine, abandonReason = ZoneAbandonState(zone, cols)
+        AddAbandon(root, CountText("Abandon", #mine), #mine > 0, abandonReason, function()
+            ns.ConfirmAbandon((ZoneAbandonState(zone, Columns())), { zone = zone.name })
         end)
     end)
 end
