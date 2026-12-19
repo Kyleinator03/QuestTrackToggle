@@ -7,7 +7,7 @@ local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
-local ZONE_GAP, QUEST_INDENT = 4, 36
+local ZONE_GAP, QUEST_INDENT, TOTAL_HEIGHT = 4, 36, 24
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
@@ -567,10 +567,24 @@ local function CreateWindow()
 
     f.Scroll = CreateFrame("ScrollFrame", "QuestTrackTogglePartyScroll", f, "UIPanelScrollFrameTemplate")
     f.Scroll:SetPoint("TOPLEFT", PAD, -HEADER_HEIGHT)
-    f.Scroll:SetPoint("BOTTOMRIGHT", -(PAD + SCROLLBAR_WIDTH), PAD + 22)
+    f.Scroll:SetPoint("BOTTOMRIGHT", -(PAD + SCROLLBAR_WIDTH), PAD + 22 + TOTAL_HEIGHT)
     f.Content = CreateFrame("Frame", nil, f.Scroll)
     f.Content:SetSize(1, 1)
     f.Scroll:SetScrollChild(f.Content)
+
+    f.Total = CreateFrame("Frame", nil, f)
+    f.Total:SetHeight(ROW_HEIGHT)
+    f.Total:SetPoint("BOTTOMLEFT", PAD, PAD + 21)
+    f.Total:SetPoint("BOTTOMRIGHT", -(PAD + SCROLLBAR_WIDTH), PAD + 21)
+    f.Total.Line = f.Total:CreateTexture(nil, "ARTWORK")
+    f.Total.Line:SetColorTexture(0.35, 0.45, 0.65, 0.8)
+    f.Total.Line:SetHeight(1)
+    f.Total.Line:SetPoint("BOTTOMLEFT", f.Total, "TOPLEFT", 0, 1)
+    f.Total.Line:SetPoint("BOTTOMRIGHT", f.Total, "TOPRIGHT", 0, 1)
+    f.Total.Text = f.Total:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    f.Total.Text:SetPoint("LEFT", 20, 0)
+    f.Total.Text:SetText("Total quests")
+    f.Total.cells = {}
 
     f.Status = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     f.Status:SetPoint("BOTTOMLEFT", PAD, PAD + 4)
@@ -657,7 +671,7 @@ local function GetCell(row, j)
         cell = CreateFrame("Frame", nil, row)
         cell:SetSize(COL_WIDTH, ROW_HEIGHT)
         cell:SetPoint("LEFT", TITLE_WIDTH + (j - 1) * COL_WIDTH, 0)
-        cell:SetFrameLevel(row.Header:GetFrameLevel() + 1)
+        cell:SetFrameLevel(row:GetFrameLevel() + 2)
         cell:EnableMouse(true)
         cell:SetMouseClickEnabled(false)
         cell.Icon = cell:CreateTexture(nil, "ARTWORK")
@@ -729,6 +743,32 @@ local function SetCountCell(cell, col, zone)
         cell.tip3 = "Offline, so this is their last known count."
     elseif not col.data then
         cell.tip3 = "No QuestTrackToggle data, so this count may be incomplete."
+    end
+end
+
+local function SetTotalCell(cell, col)
+    cell.tip, cell.tip3 = col.fullName, nil
+    cell.Icon:Hide()
+    cell.Text:Show()
+    cell.Text:SetTextColor(0.5, 0.5, 0.5)
+    if not col.data then
+        cell.Text:SetText(col.online and "-" or "offline")
+        cell.tip2 = col.online and "No QuestTrackToggle data, so their total isn't known." or "Offline"
+        return
+    end
+    local count, limit = #col.data.order, C_QuestLog.GetMaxNumQuestsCanAccept()
+    cell.Text:SetText(("%d/%d"):format(count, limit))
+    cell.tip2 = ("%d of %d quests in their log"):format(count, limit)
+    if col.me then
+        cell.tip2 = ("%d of %d quests in your log"):format(count, limit)
+    end
+    if not col.online then
+        cell.tip3 = "Offline, so this is their last known total."
+    elseif count >= limit then
+        cell.Text:SetTextColor(1, 0.2, 0.2)
+        cell.tip3 = "Quest log is full."
+    else
+        cell.Text:SetTextColor(1, 1, 1)
     end
 end
 
@@ -849,9 +889,18 @@ function UpdateWindow()
         window.rows[j]:Hide()
     end
 
+    for j, col in ipairs(cols) do
+        local cell = GetCell(window.Total, j)
+        SetTotalCell(cell, col)
+        cell:Show()
+    end
+    for j = #cols + 1, #window.Total.cells do
+        window.Total.cells[j]:Hide()
+    end
+
     window.Content:SetSize(contentWidth, math.max(1, y))
     local listHeight = math.min(MAX_LIST_HEIGHT, math.max(MIN_ROWS * ROW_HEIGHT, y))
-    window:SetHeight(HEADER_HEIGHT + listHeight + PAD + 22)
+    window:SetHeight(HEADER_HEIGHT + listHeight + TOTAL_HEIGHT + PAD + 22)
     window.Status:SetText(i == 0 and "No quests." or StatusText(cols))
 
     local owner = GameTooltip:IsShown() and GameTooltip:GetOwner()
