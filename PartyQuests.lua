@@ -2,14 +2,14 @@ local _, ns = ...
 
 local PREFIX, SEP, REC = "QTT1", "^", "~"
 local CHUNK_SIZE, BURST, TICK = 180, 8, 0.2
-local SYNC_DELAY, HELLO_COOLDOWN, REQUEST_WAIT, QUEUED_WAIT = 2, 10, 20, 120
+local SYNC_DELAY, HELLO_COOLDOWN, REQUEST_WAIT, QUEUED_WAIT, ACCEPT_WAIT = 2, 10, 20, 120, 120
 local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
-local members, assembling, requested, requestQueue = {}, {}, {}, {}
+local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
 local outbox, tokens, ticker = {}, BURST, nil
 local lastSent, rev, syncTimer, forceSync, lastHello = nil, 0, nil, false, -HELLO_COOLDOWN
 local window, openButton, updatePending
@@ -175,6 +175,8 @@ local function PruneMembers()
         wipe(members)
         wipe(assembling)
         wipe(requestQueue)
+        wipe(requested)
+        wipe(autoAccept)
         wipe(outbox)
         lastSent = nil
         return
@@ -246,12 +248,14 @@ local function OnRequestResult(guid, id, kind, msg)
     local title = KnownTitle(id)
     if kind == "QUEUED" then
         requested[id] = { untilTime = GetTime() + QUEUED_WAIT, name = name }
+        autoAccept[id] = { untilTime = GetTime() + ACCEPT_WAIT, name = name }
         C_Timer.After(QUEUED_WAIT + 0.1, QueueUpdate)
         ns.Print(("%s is busy sharing; your request for %s is queued."):format(name, title))
         QueueUpdate()
         return
     end
     requested[id] = nil
+    autoAccept[id] = nil
     QueueUpdate()
     if kind == "ACCEPTED" or kind == "DECLINED" then
         return
@@ -268,6 +272,28 @@ local function OnRequestResult(guid, id, kind, msg)
         reason = style and style.label or "no answer"
     end
     ns.Print(("Couldn't get %s from %s: %s."):format(title, name, reason))
+end
+
+local function OnQuestOffered()
+    local pending = autoAccept[GetQuestID()]
+    if pending and pending.untilTime > GetTime() then
+        AcceptQuest()
+    end
+end
+
+local function OnQuestAccepted(...)
+    -- Some clients pass (logIndex, questID), others just (questID).
+    local first, second = ...
+    local id = second or first
+    local pending = autoAccept[id]
+    if not pending then
+        return
+    end
+    autoAccept[id] = nil
+    requested[id] = nil
+    if pending.untilTime > GetTime() then
+        ns.Print(("Accepted %s from %s."):format(KnownTitle(id), pending.name))
+    end
 end
 
 local function OnAddonMessage(prefix, text, channel)
@@ -468,6 +494,7 @@ local function RequestOnClick(self)
     if ok then
         Send(Join("Q", holder.guid, row.questID))
         requested[row.questID] = { untilTime = GetTime() + REQUEST_WAIT, name = holder.name }
+        autoAccept[row.questID] = { untilTime = GetTime() + ACCEPT_WAIT, name = holder.name }
         C_Timer.After(REQUEST_WAIT + 0.1, QueueUpdate)
     end
     QueueUpdate()
@@ -843,10 +870,17 @@ events:RegisterEvent("QUEST_LOG_UPDATE")
 events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
 events:RegisterEvent("UNIT_CONNECTION")
 events:RegisterEvent("CHAT_MSG_ADDON")
+events:RegisterEvent("QUEST_DETAIL")
+events:RegisterEvent("QUEST_ACCEPTED")
 events:SetScript("OnEvent", function(_, event, ...)
     if event == "CHAT_MSG_ADDON" then
         OnAddonMessage(...)
         return
+    elseif event == "QUEST_DETAIL" then
+        OnQuestOffered()
+        return
+    elseif event == "QUEST_ACCEPTED" then
+        OnQuestAccepted(...)
     end
     if event == "PLAYER_LOGIN" then
         C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
