@@ -8,6 +8,7 @@ local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
 local ZONE_GAP, QUEST_INDENT = 4, 36
+local ZONE_COLORS = { { 0.35, 0.45, 0.65 }, { 0.6, 0.42, 0.25 } }
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
@@ -778,8 +779,9 @@ function UpdateWindow()
     end
 
     local i, y, prevExpanded = 0, 0, false
-    for _, zone in ipairs(zones) do
+    for z, zone in ipairs(zones) do
         local collapsed = IsZoneCollapsed(zone.name)
+        local red, green, blue = unpack(ZONE_COLORS[(z - 1) % #ZONE_COLORS + 1])
         if i > 0 and (prevExpanded or not collapsed) then
             y = y + ZONE_GAP
         end
@@ -789,7 +791,7 @@ function UpdateWindow()
         row:SetPoint("TOPLEFT", 0, -y)
         row:SetWidth(contentWidth)
         y = y + ROW_HEIGHT
-        row.Bg:SetColorTexture(0.35, 0.45, 0.65, 0.5)
+        row.Bg:SetColorTexture(red, green, blue, 0.5)
         row.Bg:SetShown(not collapsed)
         row.Header.zone = zone.name
         row.Header.Icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
@@ -798,15 +800,13 @@ function UpdateWindow()
         row.TitleHit:Hide()
         row.Share:Hide()
         row.Request:Hide()
-        for _, cell in ipairs(row.cells) do
-            cell:Hide()
+        for j, col in ipairs(cols) do
+            local cell = GetCell(row, j)
+            SetCountCell(cell, col, zone)
+            cell:Show()
         end
-        if collapsed then
-            for j, col in ipairs(cols) do
-                local cell = GetCell(row, j)
-                SetCountCell(cell, col, zone)
-                cell:Show()
-            end
+        for j = #cols + 1, #row.cells do
+            row.cells[j]:Hide()
         end
         row:Show()
 
@@ -816,7 +816,7 @@ function UpdateWindow()
             row:SetPoint("TOPLEFT", 0, -y)
             row:SetWidth(contentWidth)
             y = y + ROW_HEIGHT
-            row.Bg:SetColorTexture(0.35, 0.45, 0.65, 0.25)
+            row.Bg:SetColorTexture(red, green, blue, 0.25)
             row.Bg:Show()
             row.questID, row.title = q.id, q.title
             row.Header:Hide()
