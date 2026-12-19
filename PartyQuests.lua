@@ -654,7 +654,9 @@ local function GetCell(row, j)
         cell = CreateFrame("Frame", nil, row)
         cell:SetSize(COL_WIDTH, ROW_HEIGHT)
         cell:SetPoint("LEFT", TITLE_WIDTH + (j - 1) * COL_WIDTH, 0)
+        cell:SetFrameLevel(row.Header:GetFrameLevel() + 1)
         cell:EnableMouse(true)
+        cell:SetMouseClickEnabled(false)
         cell.Icon = cell:CreateTexture(nil, "ARTWORK")
         cell.Icon:SetSize(14, 14)
         cell.Icon:SetPoint("CENTER")
@@ -692,6 +694,38 @@ local function SetCell(cell, col, id)
     end
     if not col.data and not col.me then
         cell.tip3 = "No QuestTrackToggle data, so this relies on the game's own check."
+    end
+end
+
+local function SetCountCell(cell, col, zone)
+    cell.tip, cell.tip3 = col.fullName, nil
+    cell.Icon:Hide()
+    cell.Text:Show()
+    if not col.online and not col.data then
+        cell.Text:SetText("offline")
+        cell.Text:SetTextColor(0.5, 0.5, 0.5)
+        cell.tip2 = "Offline"
+        return
+    end
+    local count, total = 0, #zone.quests
+    for _, q in ipairs(zone.quests) do
+        if Has(col, q.id) then
+            count = count + 1
+        end
+    end
+    cell.Text:SetText(count > 0 and count or "·")
+    if count == 0 or not col.online or not col.data then
+        cell.Text:SetTextColor(0.5, 0.5, 0.5)
+    elseif count == total then
+        cell.Text:SetTextColor(0.3, 1, 0.3)
+    else
+        cell.Text:SetTextColor(1, 1, 1)
+    end
+    cell.tip2 = ("Has %d of %d quest%s in %s"):format(count, total, total == 1 and "" or "s", zone.name)
+    if not col.online then
+        cell.tip3 = "Offline, so this is their last known count."
+    elseif not col.data then
+        cell.tip3 = "No QuestTrackToggle data, so this count may be incomplete."
     end
 end
 
@@ -756,6 +790,13 @@ function UpdateWindow()
         row.Request:Hide()
         for _, cell in ipairs(row.cells) do
             cell:Hide()
+        end
+        if collapsed then
+            for j, col in ipairs(cols) do
+                local cell = GetCell(row, j)
+                SetCountCell(cell, col, zone)
+                cell:Show()
+            end
         end
         row:Show()
 
