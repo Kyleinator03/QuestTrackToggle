@@ -981,6 +981,10 @@ local function ShareOnEnter(self)
     elseif self.count > 0 then
         GameTooltip:SetText(("Share %d quest%s in %s your party is missing"):format(self.count, self.count == 1 and "" or "s", zone))
         GameTooltip:AddLine("Sends one at a time, waiting for everyone to answer.", 1, 1, 1)
+    elseif #PartyUnits() == 0 then
+        GameTooltip:SetText("Nobody else in your party is online.")
+    elseif #PartyUnits() < GetNumSubgroupMembers() then
+        GameTooltip:SetText(("Everyone online has every shareable quest in %s."):format(zone))
     else
         GameTooltip:SetText(("Your party has every shareable quest in %s."):format(zone))
         GameTooltip:AddLine("Click to see who has what.", 1, 1, 1)

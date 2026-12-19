@@ -7,10 +7,10 @@ local FIRST_WAIT, STALL_WAIT = 10, 30
 local OFFER_POPUP, OFFER_IDS, OFFER_WAIT = "QUESTTRACKTOGGLE_ABANDON_TOO", 18, 1.5
 local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
-local PAD, TITLE_WIDTH, COL_WIDTH = 12, 230, 56
-local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
+local PAD, TITLE_WIDTH, COL_WIDTH = 12, 230, 70
+local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 64, 3, 400
 local ZONE_GAP, QUEST_INDENT, TOTAL_HEIGHT = 4, 36, 24
-local BAR_WIDTH, BAR_HEIGHT = 46, 12
+local BAR_WIDTH, BAR_HEIGHT = 58, 12
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
@@ -40,15 +40,27 @@ local function Join(kind, ...)
     return table.concat({ kind, UnitGUID("player"), ... }, SEP)
 end
 
+local function FullName(unit)
+    return GetUnitName(unit, true) or UnitName(unit)
+end
+
+local function NameColor(unit, online)
+    if not online then
+        return { r = 0.5, g = 0.5, b = 0.5 }
+    end
+    local _, class = UnitClass(unit)
+    return class and RAID_CLASS_COLORS[class] or { r = 1, g = 1, b = 1 }
+end
+
 local function PartyMembers()
     local list = {}
     for i = 1, GetNumSubgroupMembers() do
         local unit = "party" .. i
         local guid = UnitExists(unit) and UnitGUID(unit)
         if guid then
+            local online = UnitIsConnected(unit)
             list[#list + 1] = {
-                unit = unit, guid = guid, name = UnitName(unit),
-                fullName = GetUnitName(unit, true) or UnitName(unit), online = UnitIsConnected(unit),
+                unit = unit, guid = guid, name = FullName(unit), online = online, color = NameColor(unit, online),
             }
         end
     end
@@ -266,7 +278,7 @@ function ProcessRequests()
             Reply(r.guid, r.id, "UNSHAREABLE")
         elseif unit then
             local name = UnitName(unit)
-            ns.Print(("%s asked for %s; sharing it."):format(name, mine.title))
+            ns.Print(("%s asked for %s; sharing it."):format(FullName(unit), mine.title))
             ns.StartSharing({ { questID = r.id, title = mine.title } }, mine.title, {
                 quiet = true, request = { guid = r.guid, name = name, id = r.id },
             })
@@ -276,7 +288,7 @@ end
 
 local function OnRequestResult(guid, id, kind, msg)
     local unit = UnitForGUID(guid)
-    local name = unit and UnitName(unit) or "A party member"
+    local name = unit and FullName(unit) or "A party member"
     local title = KnownTitle(id)
     if kind == "QUEUED" then
         requested[id] = { untilTime = GetTime() + QUEUED_WAIT, name = name }
@@ -395,7 +407,7 @@ StaticPopupDialogs[OFFER_POPUP] = {
 local function OnAbandonNews(guid, zone, idText)
     local offer = arriving[guid]
     if not offer then
-        offer = { name = UnitName(UnitForGUID(guid)), ids = {}, zone = zone ~= "" and zone or nil }
+        offer = { name = FullName(UnitForGUID(guid)), ids = {}, zone = zone ~= "" and zone or nil }
         arriving[guid] = offer
     elseif offer.zone ~= zone then
         offer.zone = nil
@@ -480,7 +492,10 @@ end
 ns.OnShareChanged = QueueUpdate
 
 local function Columns()
-    local cols = { { unit = "player", name = "You", fullName = UnitName("player"), online = true, me = true, data = MyQuests() } }
+    local cols = { {
+        unit = "player", name = FullName("player"), online = true, me = true,
+        color = NameColor("player", true), data = MyQuests(),
+    } }
     for _, m in ipairs(PartyMembers()) do
         m.data = members[m.guid]
         m.loading = m.online and not m.data and (loadingUntil[m.guid] or 0) > GetTime()
@@ -625,7 +640,19 @@ local function RequestState(id, cols)
             blocked = blocked or ("%s's copy can't be shared."):format(cols[i].name)
         end
     end
-    return false, blocked or "Nobody online can share it."
+    if blocked then
+        return false, blocked
+    end
+    for i = 2, #cols do
+        local col = cols[i]
+        if not col.data and Has(col, id) then
+            if col.loading then
+                return false, ("Still loading %s's quest log."):format(col.name)
+            end
+            return false, ("%s has this quest, but needs QuestTrackToggle for you to request it."):format(col.name)
+        end
+    end
+    return false, "Nobody online can share it."
 end
 
 local function SavePosition(self)
@@ -814,7 +841,12 @@ local function TipOnEnter(self)
         return
     end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(self.tip)
+    local color = self.tipColor
+    if color then
+        GameTooltip:SetText(self.tip, color.r, color.g, color.b)
+    else
+        GameTooltip:SetText(self.tip)
+    end
     if self.tip2 then
         GameTooltip:AddLine(self.tip2, 1, 1, 1, true)
     end
@@ -898,11 +930,15 @@ local function GetColumn(j)
     local column = window.columns[j]
     if not column then
         column = CreateFrame("Frame", nil, window)
-        column:SetSize(COL_WIDTH, 14)
+        column:SetSize(COL_WIDTH, 26)
         column:EnableMouse(true)
-        column.Text = column:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-        column.Text:SetAllPoints()
-        column.Text:SetWordWrap(false)
+        for key, point in pairs({ First = "TOP", Last = "BOTTOM" }) do
+            local text = column:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+            text:SetPoint(point)
+            text:SetSize(COL_WIDTH - 4, 13)
+            text:SetWordWrap(false)
+            column[key] = text
+        end
         column:SetScript("OnEnter", TipOnEnter)
         column:SetScript("OnLeave", GameTooltip_Hide)
         column.qttParty = true
@@ -1073,7 +1109,7 @@ end
 local function SetCell(cell, col, id)
     SetPulse(cell, false)
     HideBar(cell)
-    cell.tip, cell.tip3 = col.fullName, nil
+    cell.tip, cell.tip3, cell.tipColor = col.name, nil, col.color
     local q = col.data and col.data.quests[id]
     if Has(col, id) then
         cell.Icon:SetTexture(READY_CHECK .. "Ready")
@@ -1100,7 +1136,7 @@ local function SetCell(cell, col, id)
 end
 
 local function SetCountCell(cell, col, zone)
-    cell.tip, cell.tip3 = col.fullName, nil
+    cell.tip, cell.tip3, cell.tipColor = col.name, nil, col.color
     cell.Icon:Hide()
     cell.Text:Show()
     SetPulse(cell, col.loading)
@@ -1143,7 +1179,7 @@ local function SetCountCell(cell, col, zone)
 end
 
 local function SetTotalCell(cell, col)
-    cell.tip, cell.tip3 = col.fullName, nil
+    cell.tip, cell.tip3, cell.tipColor = col.name, nil, col.color
     cell.Icon:Hide()
     cell.Text:Show()
     SetPulse(cell, col.loading)
@@ -1208,10 +1244,15 @@ function UpdateWindow()
     for j, col in ipairs(cols) do
         local column = GetColumn(j)
         column:SetPoint("TOPLEFT", PAD + TITLE_WIDTH + (j - 1) * COL_WIDTH, -(PAD + 22))
-        column.Text:SetText(col.name)
-        local dim = not col.online or (not col.me and not col.data)
-        column.Text:SetTextColor(dim and 0.5 or 1, dim and 0.5 or 1, dim and 0.5 or 1)
-        column.tip = col.fullName
+        local first, last = col.name:match("^(%S+)%s+(.+)$")
+        if col.me or not first then
+            first, last = "", col.me and "You" or col.name
+        end
+        column.First:SetText(first)
+        column.Last:SetText(last)
+        column.First:SetTextColor(col.color.r, col.color.g, col.color.b)
+        column.Last:SetTextColor(col.color.r, col.color.g, col.color.b)
+        column.tip, column.tipColor = col.name, col.color
         column.tip2 = not col.online and "Offline" or col.loading and "Loading their quest log..." or (not col.me and not col.data and "No QuestTrackToggle data yet") or nil
         column:Show()
     end
