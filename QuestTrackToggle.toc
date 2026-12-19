@@ -1,8 +1,9 @@
 ## Interface: 16001
 ## Title: QuestTrackToggle
-## Notes: Untrack all quests with one click, then restore them later.
+## Notes: Quest log helpers: track/untrack, collapse, abandon, and share quests with your party.
 ## Author: Kyleinator
-## Version: 1.1.0
+## Version: 1.2.0
 ## SavedVariablesPerCharacter: QuestTrackToggleDB
 
 QuestTrackToggle.lua
+PartyQuests.lua
