@@ -7,6 +7,7 @@ local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
+local ZONE_GAP, QUEST_INDENT = 4, 36
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
@@ -619,6 +620,8 @@ local function GetRow(i)
     if not row then
         row = CreateFrame("Frame", nil, window.Content)
         row:SetHeight(ROW_HEIGHT)
+        row.Bg = row:CreateTexture(nil, "BACKGROUND")
+        row.Bg:SetAllPoints()
         row.Header = CreateFrame("Button", nil, row)
         row.Header:SetAllPoints()
         row.Header:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
@@ -636,7 +639,7 @@ local function GetRow(i)
         row.TitleHit:SetScript("OnLeave", GameTooltip_Hide)
         row.TitleHit.qttParty = true
         row.Text = row.TitleHit:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-        row.Text:SetPoint("LEFT", 20, 0)
+        row.Text:SetPoint("LEFT", QUEST_INDENT, 0)
         row.Text:SetPoint("RIGHT")
         row.Text:SetJustifyH("LEFT")
         row.Text:SetWordWrap(false)
@@ -713,7 +716,7 @@ local function SetCountCell(cell, col, zone)
             count = count + 1
         end
     end
-    cell.Text:SetText(count > 0 and count or "·")
+    cell.Text:SetText(("%d/%d"):format(count, total))
     if count == 0 or not col.online or not col.data then
         cell.Text:SetTextColor(0.5, 0.5, 0.5)
     elseif count == total then
@@ -774,16 +777,23 @@ function UpdateWindow()
         window.columns[j]:Hide()
     end
 
-    local i = 0
+    local i, y, prevExpanded = 0, 0, false
     for _, zone in ipairs(zones) do
+        local collapsed = IsZoneCollapsed(zone.name)
+        if i > 0 and (prevExpanded or not collapsed) then
+            y = y + ZONE_GAP
+        end
+        prevExpanded = not collapsed
         i = i + 1
         local row = GetRow(i)
-        row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
+        row:SetPoint("TOPLEFT", 0, -y)
         row:SetWidth(contentWidth)
-        local collapsed = IsZoneCollapsed(zone.name)
+        y = y + ROW_HEIGHT
+        row.Bg:SetColorTexture(0.35, 0.45, 0.65, 0.5)
+        row.Bg:SetShown(not collapsed)
         row.Header.zone = zone.name
         row.Header.Icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
-        row.Header.Text:SetText(collapsed and ("%s (%d)"):format(zone.name, #zone.quests) or zone.name)
+        row.Header.Text:SetText(zone.name)
         row.Header:Show()
         row.TitleHit:Hide()
         row.Share:Hide()
@@ -803,8 +813,11 @@ function UpdateWindow()
         for _, q in ipairs(collapsed and {} or zone.quests) do
             i = i + 1
             row = GetRow(i)
-            row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
+            row:SetPoint("TOPLEFT", 0, -y)
             row:SetWidth(contentWidth)
+            y = y + ROW_HEIGHT
+            row.Bg:SetColorTexture(0.35, 0.45, 0.65, 0.25)
+            row.Bg:Show()
             row.questID, row.title = q.id, q.title
             row.Header:Hide()
             local level = q.level and q.level > 0 and q.level
@@ -839,8 +852,8 @@ function UpdateWindow()
         window.rows[j]:Hide()
     end
 
-    window.Content:SetSize(contentWidth, math.max(1, i * ROW_HEIGHT))
-    local listHeight = math.min(MAX_LIST_HEIGHT, math.max(MIN_ROWS, i) * ROW_HEIGHT)
+    window.Content:SetSize(contentWidth, math.max(1, y))
+    local listHeight = math.min(MAX_LIST_HEIGHT, math.max(MIN_ROWS * ROW_HEIGHT, y))
     window:SetHeight(HEADER_HEIGHT + listHeight + PAD + 22)
     window.Status:SetText(i == 0 and "No quests." or StatusText(cols))
 
