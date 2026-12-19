@@ -9,6 +9,7 @@ local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH = 12, 230, 56
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
 local ZONE_GAP, QUEST_INDENT, TOTAL_HEIGHT = 4, 36, 24
+local BAR_WIDTH, BAR_HEIGHT = 46, 12
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
@@ -890,8 +891,34 @@ local function GetCell(row, j)
     return cell
 end
 
+local function HideBar(cell)
+    if cell.Bar then
+        cell.Bar:Hide()
+        cell.Fill:Hide()
+    end
+end
+
+local function SetBar(cell, fraction, red, green, blue)
+    if not cell.Bar then
+        cell.Bar = cell:CreateTexture(nil, "BACKGROUND")
+        cell.Bar:SetSize(BAR_WIDTH, BAR_HEIGHT)
+        cell.Bar:SetPoint("CENTER")
+        cell.Bar:SetColorTexture(0, 0, 0, 0.6)
+        cell.Fill = cell:CreateTexture(nil, "BORDER")
+        cell.Fill:SetPoint("LEFT", cell.Bar, "LEFT")
+        cell.Fill:SetHeight(BAR_HEIGHT)
+    end
+    cell.Bar:Show()
+    cell.Fill:SetShown(fraction > 0)
+    if fraction > 0 then
+        cell.Fill:SetWidth(BAR_WIDTH * fraction)
+        cell.Fill:SetColorTexture(red, green, blue, 0.9)
+    end
+end
+
 local function SetCell(cell, col, id)
     SetPulse(cell, false)
+    HideBar(cell)
     cell.tip, cell.tip3 = col.fullName, nil
     local q = col.data and col.data.quests[id]
     if Has(col, id) then
@@ -924,12 +951,14 @@ local function SetCountCell(cell, col, zone)
     cell.Text:Show()
     SetPulse(cell, col.loading)
     if col.loading then
-        cell.Text:SetText(("?/%d"):format(#zone.quests))
+        SetBar(cell, 0)
+        cell.Text:SetText("?")
         cell.Text:SetTextColor(1, 1, 1)
         cell.tip2 = "Loading their quest log..."
         return
     end
     if not col.online and not col.data then
+        HideBar(cell)
         cell.Text:SetText("offline")
         cell.Text:SetTextColor(0.5, 0.5, 0.5)
         cell.tip2 = "Offline"
@@ -941,13 +970,15 @@ local function SetCountCell(cell, col, zone)
             count = count + 1
         end
     end
-    cell.Text:SetText(("%d/%d"):format(count, total))
-    if count == 0 or not col.online or not col.data then
-        cell.Text:SetTextColor(0.5, 0.5, 0.5)
+    cell.Text:SetText(count)
+    local shade = count == 0 and 0.5 or 1
+    cell.Text:SetTextColor(shade, shade, shade)
+    if not col.online or not col.data then
+        SetBar(cell, count / total, 0.4, 0.4, 0.4)
     elseif count == total then
-        cell.Text:SetTextColor(0.3, 1, 0.3)
+        SetBar(cell, 1, 0.15, 0.55, 0.2)
     else
-        cell.Text:SetTextColor(1, 1, 1)
+        SetBar(cell, count / total, 0.7, 0.45, 0.1)
     end
     cell.tip2 = ("Has %d of %d quest%s in %s"):format(count, total, total == 1 and "" or "s", zone.name)
     if not col.online then
@@ -1049,7 +1080,7 @@ function UpdateWindow()
         row.Bg:Show()
         row.Header.zone, row.Header.tip = zone, zone.name
         row.Header.Icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
-        row.Header.Text:SetText(zone.name)
+        row.Header.Text:SetText(("%s (%d)"):format(zone.name, #zone.quests))
         row.Header:Show()
         row.TitleHit:Hide()
         for j, col in ipairs(cols) do
