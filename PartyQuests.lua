@@ -8,7 +8,7 @@ local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
 local ZONE_GAP, QUEST_INDENT = 4, 36
-local ZONE_COLORS = { { 0.35, 0.45, 0.65 }, { 0.6, 0.42, 0.25 } }
+local ZONE_COLORS = { { 0.35, 0.45, 0.65 }, { 0.52, 0.38, 0.65 } }
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
@@ -792,7 +792,7 @@ function UpdateWindow()
         row:SetWidth(contentWidth)
         y = y + ROW_HEIGHT
         row.Bg:SetColorTexture(red, green, blue, 0.5)
-        row.Bg:SetShown(not collapsed)
+        row.Bg:Show()
         row.Header.zone = zone.name
         row.Header.Icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
         row.Header.Text:SetText(zone.name)
