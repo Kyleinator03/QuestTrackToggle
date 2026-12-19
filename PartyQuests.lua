@@ -8,7 +8,6 @@ local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
 local ROW_HEIGHT, HEADER_HEIGHT, MIN_ROWS, MAX_LIST_HEIGHT = 18, 52, 3, 400
 local ZONE_GAP, QUEST_INDENT = 4, 36
-local ZONE_COLORS = { { 0.35, 0.45, 0.65 }, { 0.52, 0.38, 0.65 } }
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
@@ -778,20 +777,18 @@ function UpdateWindow()
         window.columns[j]:Hide()
     end
 
-    local i, y, prevExpanded = 0, 0, false
-    for z, zone in ipairs(zones) do
+    local i, y = 0, 0
+    for _, zone in ipairs(zones) do
         local collapsed = IsZoneCollapsed(zone.name)
-        local red, green, blue = unpack(ZONE_COLORS[(z - 1) % #ZONE_COLORS + 1])
-        if i > 0 and (prevExpanded or not collapsed) then
+        if i > 0 then
             y = y + ZONE_GAP
         end
-        prevExpanded = not collapsed
         i = i + 1
         local row = GetRow(i)
         row:SetPoint("TOPLEFT", 0, -y)
         row:SetWidth(contentWidth)
         y = y + ROW_HEIGHT
-        row.Bg:SetColorTexture(red, green, blue, 0.5)
+        row.Bg:SetColorTexture(0.35, 0.45, 0.65, 0.5)
         row.Bg:Show()
         row.Header.zone = zone.name
         row.Header.Icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
@@ -816,7 +813,7 @@ function UpdateWindow()
             row:SetPoint("TOPLEFT", 0, -y)
             row:SetWidth(contentWidth)
             y = y + ROW_HEIGHT
-            row.Bg:SetColorTexture(red, green, blue, 0.25)
+            row.Bg:SetColorTexture(0.35, 0.45, 0.65, 0.25)
             row.Bg:Show()
             row.questID, row.title = q.id, q.title
             row.Header:Hide()
