@@ -787,9 +787,15 @@ local function HeaderOnClick(self, button)
     UpdateWindow()
 end
 
-local function RowOnMouseUp(self, button)
-    if button == "RightButton" and self.TitleHit:IsShown() then
-        OpenQuestMenu(self.questID, self.title)
+local function RowPartOnMouseUp(self, button)
+    local row = self:GetParent()
+    if not self:IsMouseOver() then
+        return
+    end
+    if row.Header:IsShown() then
+        HeaderOnClick(row.Header, button)
+    elseif button == "RightButton" then
+        OpenQuestMenu(row.questID, row.title)
     end
 end
 
@@ -798,8 +804,6 @@ local function GetRow(i)
     if not row then
         row = CreateFrame("Frame", nil, window.Content)
         row:SetHeight(ROW_HEIGHT)
-        row:EnableMouse(true)
-        row:SetScript("OnMouseUp", RowOnMouseUp)
         row.Bg = row:CreateTexture(nil, "BACKGROUND")
         row.Bg:SetAllPoints()
         row.Header = CreateFrame("Button", nil, row)
@@ -820,7 +824,7 @@ local function GetRow(i)
         row.TitleHit:SetPoint("LEFT")
         row.TitleHit:SetSize(TITLE_WIDTH - 4, ROW_HEIGHT)
         row.TitleHit:EnableMouse(true)
-        row.TitleHit:SetMouseClickEnabled(false)
+        row.TitleHit:SetScript("OnMouseUp", RowPartOnMouseUp)
         row.TitleHit.hint = "Right-click for options"
         row.TitleHit:SetScript("OnEnter", TipOnEnter)
         row.TitleHit:SetScript("OnLeave", GameTooltip_Hide)
@@ -870,7 +874,9 @@ local function GetCell(row, j)
         cell:SetPoint("LEFT", TITLE_WIDTH + (j - 1) * COL_WIDTH, 0)
         cell:SetFrameLevel(row:GetFrameLevel() + 2)
         cell:EnableMouse(true)
-        cell:SetMouseClickEnabled(false)
+        if row.Header then
+            cell:SetScript("OnMouseUp", RowPartOnMouseUp)
+        end
         cell.Icon = cell:CreateTexture(nil, "ARTWORK")
         cell.Icon:SetSize(14, 14)
         cell.Icon:SetPoint("CENTER")
