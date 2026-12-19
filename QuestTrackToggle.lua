@@ -246,19 +246,30 @@ local function AbandonQuests(data)
     end
 
     -- Abandons are confirmed by the server, so count what's left once it has answered.
-    C_Timer.After(1, function()
-        local left = 0
+    local function Check(lastTry)
+        local gone = {}
         for _, id in ipairs(attempted) do
-            if IsInLog(id) then
-                left = left + 1
+            if not IsInLog(id) then
+                gone[#gone + 1] = id
             end
         end
-        local done = #attempted - left
-        if left > 0 then
-            Print(("Abandoned %d of %s."):format(done, DescribeQuests(#attempted, data)))
-        else
-            Print(("Abandoned %s."):format(DescribeQuests(done, data)))
+        if #gone < #attempted and not lastTry then
+            C_Timer.After(2, function()
+                Check(true)
+            end)
+            return
         end
+        if #gone < #attempted then
+            Print(("Abandoned %d of %s."):format(#gone, DescribeQuests(#attempted, data)))
+        else
+            Print(("Abandoned %s."):format(DescribeQuests(#gone, data)))
+        end
+        if data.onAbandoned and #gone > 0 then
+            data.onAbandoned(gone, data.zone)
+        end
+    end
+    C_Timer.After(1, function()
+        Check(false)
     end)
 end
 
@@ -276,25 +287,33 @@ StaticPopupDialogs[ABANDON_POPUP] = {
     preferredIndex = 3,
 }
 
-local function ConfirmAbandon(quests, data)
-    if #quests == 0 then
-        return
-    end
-
+local function ListQuests(quests)
     local lines, ids = {}, {}
     for i, info in ipairs(quests) do
         ids[i] = info.questID
         if i <= POPUP_LIST_MAX then
-            lines[#lines + 1] = info.title or ("Quest " .. info.questID)
+            local title = info.title or ("Quest " .. info.questID)
+            lines[#lines + 1] = IsComplete(info.questID) and title .. " |cff4dff4d(ready to turn in)|r" or title
         end
     end
     if #quests > POPUP_LIST_MAX then
         lines[#lines + 1] = ("...and %d more"):format(#quests - POPUP_LIST_MAX)
     end
+    return table.concat(lines, "\n"), ids
+end
 
+local function ConfirmAbandon(quests, data)
+    if #quests == 0 then
+        return
+    end
+
+    local list, ids = ListQuests(quests)
     data.ids = ids
-    local text = ("Abandon %s?\n\n%s"):format(DescribeQuests(#quests, data), table.concat(lines, "\n"))
-    StaticPopup_Show(ABANDON_POPUP, text, nil, data)
+    local text = ("Abandon %s?\n\n%s"):format(DescribeQuests(#quests, data), list)
+    local popup = StaticPopup_Show(ABANDON_POPUP, text, nil, data)
+    if popup then
+        popup:Raise()
+    end
 end
 
 local function ConfirmAbandonZone(headerIndex, zone)
@@ -962,6 +981,10 @@ local function ShareOnEnter(self)
     elseif self.count > 0 then
         GameTooltip:SetText(("Share %d quest%s in %s your party is missing"):format(self.count, self.count == 1 and "" or "s", zone))
         GameTooltip:AddLine("Sends one at a time, waiting for everyone to answer.", 1, 1, 1)
+    elseif #PartyUnits() == 0 then
+        GameTooltip:SetText("Nobody else in your party is online.")
+    elseif #PartyUnits() < GetNumSubgroupMembers() then
+        GameTooltip:SetText(("Everyone online has every shareable quest in %s."):format(zone))
     else
         GameTooltip:SetText(("Your party has every shareable quest in %s."):format(zone))
         GameTooltip:AddLine("Click to see who has what.", 1, 1, 1)
@@ -1226,6 +1249,11 @@ ns.NumLogEntries = NumLogEntries
 ns.IsQuestEntry = IsQuestEntry
 ns.IsInLog = IsInLog
 ns.IsComplete = IsComplete
+ns.CanAbandon = CanAbandon
+ns.ConfirmAbandon = ConfirmAbandon
+ns.AbandonQuests = AbandonQuests
+ns.DescribeQuests = DescribeQuests
+ns.ListQuests = ListQuests
 ns.PartyUnits = PartyUnits
 ns.StartSharing = StartSharing
 ns.ShowShareWindow = ShowShareWindow
