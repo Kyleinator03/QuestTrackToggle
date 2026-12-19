@@ -3,6 +3,7 @@ local _, ns = ...
 local PREFIX, SEP, REC = "QTT1", "^", "~"
 local CHUNK_SIZE, BURST, TICK = 180, 8, 0.2
 local SYNC_DELAY, HELLO_COOLDOWN, REQUEST_WAIT, QUEUED_WAIT, ACCEPT_WAIT = 2, 10, 20, 120, 120
+local FIRST_WAIT, STALL_WAIT = 10, 30
 local OTHER_ZONE = "Other"
 local READY_CHECK = "Interface\\RaidFrame\\ReadyCheck-"
 local PAD, TITLE_WIDTH, COL_WIDTH, BUTTON_WIDTH, BUTTON_GAP = 12, 230, 56, 60, 4
@@ -11,6 +12,7 @@ local ZONE_GAP, QUEST_INDENT, TOTAL_HEIGHT = 4, 36, 24
 local SCROLLBAR_WIDTH, OPEN_WIDTH, OPEN_HEIGHT, STRIP_HEIGHT = 22, 70, 22, 37
 
 local members, assembling, requested, requestQueue, autoAccept = {}, {}, {}, {}, {}
+local loadingUntil = {}
 local outbox, tokens, ticker = {}, BURST, nil
 local lastSent, rev, syncTimer, forceSync, lastHello = nil, 0, nil, false, -HELLO_COOLDOWN
 local window, openButton, updatePending
@@ -55,6 +57,22 @@ local function UnitForGUID(guid)
         local unit = "party" .. i
         if UnitGUID(unit) == guid then
             return unit
+        end
+    end
+end
+
+local function StartLoading(guid, wait)
+    loadingUntil[guid] = GetTime() + wait
+    C_Timer.After(wait + 0.1, QueueUpdate)
+    QueueUpdate()
+end
+
+local function WatchForLogs()
+    for _, m in ipairs(PartyMembers()) do
+        if not m.online then
+            loadingUntil[m.guid] = nil
+        elseif not members[m.guid] and not loadingUntil[m.guid] then
+            StartLoading(m.guid, FIRST_WAIT)
         end
     end
 end
@@ -175,6 +193,7 @@ local function PruneMembers()
     if not IsInGroup() then
         wipe(members)
         wipe(assembling)
+        wipe(loadingUntil)
         wipe(requestQueue)
         wipe(requested)
         wipe(autoAccept)
@@ -185,6 +204,11 @@ local function PruneMembers()
     for guid in pairs(members) do
         if not UnitForGUID(guid) then
             members[guid] = nil
+        end
+    end
+    for guid in pairs(loadingUntil) do
+        if not UnitForGUID(guid) then
+            loadingUntil[guid] = nil
         end
     end
     for guid in pairs(assembling) do
@@ -311,6 +335,9 @@ local function OnAddonMessage(prefix, text, channel)
         local r, n = rest:match("^(%d+)%^(%d+)$")
         if r then
             assembling[guid] = { rev = r, n = tonumber(n), parts = {}, got = 0 }
+            if not members[guid] then
+                StartLoading(guid, STALL_WAIT)
+            end
         end
     elseif kind == "C" then
         local r, i, chunk = rest:match("^(%d+)%^(%d+)%^(.*)$")
@@ -322,7 +349,10 @@ local function OnAddonMessage(prefix, text, channel)
             if a.got == a.n then
                 assembling[guid] = nil
                 members[guid] = Deserialize(table.concat(a.parts))
+                loadingUntil[guid] = nil
                 QueueUpdate()
+            elseif not members[guid] then
+                StartLoading(guid, STALL_WAIT)
             end
         end
     elseif kind == "Q" then
@@ -356,6 +386,7 @@ local function Columns()
     local cols = { { unit = "player", name = "You", fullName = UnitName("player"), online = true, me = true, data = MyQuests() } }
     for _, m in ipairs(PartyMembers()) do
         m.data = members[m.guid]
+        m.loading = m.online and not m.data and (loadingUntil[m.guid] or 0) > GetTime()
         cols[#cols + 1] = m
     end
     return cols
@@ -665,6 +696,32 @@ local function GetRow(i)
     return row
 end
 
+local function SetPulse(cell, on)
+    cell.pulsing = on
+    if not on then
+        if cell.Pulse then
+            cell.Pulse:Stop()
+        end
+        return
+    end
+    if not cell.Pulse then
+        cell.Pulse = cell.Text:CreateAnimationGroup()
+        cell.Pulse:SetLooping("BOUNCE")
+        local fade = cell.Pulse:CreateAnimation("Alpha")
+        fade:SetFromAlpha(1)
+        fade:SetToAlpha(0.25)
+        fade:SetDuration(0.8)
+        cell:SetScript("OnShow", function(self)
+            if self.pulsing then
+                self.Pulse:Play()
+            end
+        end)
+    end
+    if not cell.Pulse:IsPlaying() then
+        cell.Pulse:Play()
+    end
+end
+
 local function GetCell(row, j)
     local cell = row.cells[j]
     if not cell then
@@ -688,6 +745,7 @@ local function GetCell(row, j)
 end
 
 local function SetCell(cell, col, id)
+    SetPulse(cell, false)
     cell.tip, cell.tip3 = col.fullName, nil
     local q = col.data and col.data.quests[id]
     if Has(col, id) then
@@ -718,6 +776,13 @@ local function SetCountCell(cell, col, zone)
     cell.tip, cell.tip3 = col.fullName, nil
     cell.Icon:Hide()
     cell.Text:Show()
+    SetPulse(cell, col.loading)
+    if col.loading then
+        cell.Text:SetText(("?/%d"):format(#zone.quests))
+        cell.Text:SetTextColor(1, 1, 1)
+        cell.tip2 = "Loading their quest log..."
+        return
+    end
     if not col.online and not col.data then
         cell.Text:SetText("offline")
         cell.Text:SetTextColor(0.5, 0.5, 0.5)
@@ -750,6 +815,13 @@ local function SetTotalCell(cell, col)
     cell.tip, cell.tip3 = col.fullName, nil
     cell.Icon:Hide()
     cell.Text:Show()
+    SetPulse(cell, col.loading)
+    if col.loading then
+        cell.Text:SetText(("?/%d"):format(C_QuestLog.GetMaxNumQuestsCanAccept()))
+        cell.Text:SetTextColor(1, 1, 1)
+        cell.tip2 = "Loading their quest log..."
+        return
+    end
     cell.Text:SetTextColor(0.5, 0.5, 0.5)
     if not col.data then
         cell.Text:SetText(col.online and "-" or "offline")
@@ -781,11 +853,16 @@ local function StatusText(cols)
     if #cols == 1 then
         return "Not in a party."
     end
-    local missing = {}
+    local loading, missing = {}, {}
     for i = 2, #cols do
-        if not cols[i].data then
+        if cols[i].loading then
+            loading[#loading + 1] = cols[i].name
+        elseif not cols[i].data then
             missing[#missing + 1] = cols[i].name
         end
+    end
+    if #loading > 0 then
+        return "Loading quest log from " .. table.concat(loading, ", ") .. "..."
     end
     if #missing == 0 then
         return "Showing everyone's quest log."
@@ -810,7 +887,7 @@ function UpdateWindow()
         local dim = not col.online or (not col.me and not col.data)
         column.Text:SetTextColor(dim and 0.5 or 1, dim and 0.5 or 1, dim and 0.5 or 1)
         column.tip = col.fullName
-        column.tip2 = not col.online and "Offline" or (not col.me and not col.data and "No QuestTrackToggle data yet") or nil
+        column.tip2 = not col.online and "Offline" or col.loading and "Loading their quest log..." or (not col.me and not col.data and "No QuestTrackToggle data yet") or nil
         column:Show()
     end
     for j = #cols + 1, #window.columns do
@@ -989,14 +1066,18 @@ events:SetScript("OnEvent", function(_, event, ...)
         SetupOpenButton()
     elseif event == "PLAYER_ENTERING_WORLD" then
         if IsInGroup() then
+            WatchForLogs()
             ScheduleSnapshot(true)
             C_Timer.After(SYNC_DELAY, SayHello)
         end
     elseif event == "GROUP_ROSTER_UPDATE" then
         PruneMembers()
         if IsInGroup() then
+            WatchForLogs()
             ScheduleSnapshot(true)
         end
+    elseif event == "UNIT_CONNECTION" then
+        WatchForLogs()
     elseif event == "QUEST_LOG_UPDATE" then
         if IsInGroup() then
             ScheduleSnapshot(false)
